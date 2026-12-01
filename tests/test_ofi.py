@@ -1,0 +1,69 @@
+"""Unit tests verifying exact Cont-Kukanov-Stoikov (2014) OFI rules and baseline."""
+
+from __future__ import annotations
+
+import pytest
+
+from microstructure.flow.baselines import compute_signed_trade_volume_imbalance
+from microstructure.flow.ofi import aggregate_ofi_buckets, level_order_flow_imbalance
+from microstructure.orderbook.lob import BookSnapshot, LOBEvent
+
+
+def _snap(
+    ev_id: int,
+    bids: tuple[tuple[float, int], ...],
+    asks: tuple[tuple[float, int], ...],
+) -> BookSnapshot:
+    return BookSnapshot(
+        event_id=ev_id,
+        ts_ns=ev_id * 100,
+        bid_prices=tuple(p for p, _ in bids),
+        bid_sizes=tuple(q for _, q in bids),
+        ask_prices=tuple(p for p, _ in asks),
+        ask_sizes=tuple(q for _, q in asks),
+        mid_price=0.5 * (bids[0][0] + asks[0][0]),
+        spread=round(asks[0][0] - bids[0][0], 8),
+    )
+
+
+def test_cks_ofi_all_price_and_size_transitions() -> None:
+    s0 = _snap(0, ((100.00, 20), (99.99, 30)), ((100.02, 25), (100.03, 40)))
+
+    # Case 1: Bid rises (100.00 -> 100.01, size 12) => e_B = +12; ask unchanged => OFI = +12
+    s_bid_up = _snap(1, ((100.01, 12), (100.00, 20)), ((100.02, 25), (100.03, 40)))
+    assert level_order_flow_imbalance(s0, s_bid_up, level=1) == pytest.approx(12.0)
+
+    # Case 2: Bid price unchanged, size increases 20 -> 35; ask price unchanged, size drops 25 -> 15
+    # e_B = +15, e_A = -10 => OFI = +25
+    s_same = _snap(2, ((100.00, 35), (99.99, 30)), ((100.02, 15), (100.03, 40)))
+    assert level_order_flow_imbalance(s0, s_same, level=1) == pytest.approx(25.0)
+
+    # Case 3: Bid drops (100.00 -> 99.99, old size 20 gone) => e_B = -20
+    # Ask rises (100.02 -> 100.03, old size 25 gone) => e_A = -25 => OFI = -20 - (-25) = +5
+    s_both_shift_up_ask_down_bid = _snap(3, ((99.99, 30),), ((100.03, 40),))
+    assert level_order_flow_imbalance(s0, s_both_shift_up_ask_down_bid, level=1) == pytest.approx(
+        5.0
+    )
+
+    # Case 4: Ask price drops (100.02 -> 100.01, new size 18) => e_A = +18 => OFI = -18
+    s_ask_down = _snap(4, ((100.00, 20), (99.99, 30)), ((100.01, 18), (100.02, 25)))
+    assert level_order_flow_imbalance(s0, s_ask_down, level=1) == pytest.approx(-18.0)
+
+
+def test_multilevel_ofi_and_separate_trade_volume_baseline() -> None:
+    s0 = _snap(0, ((100.00, 20), (99.99, 30)), ((100.02, 25), (100.03, 40)))
+    # Event 1: L2 bid increases 30 -> 50 (quote add only, zero trade!)
+    s1 = _snap(1, ((100.00, 20), (99.99, 50)), ((100.02, 25), (100.03, 40)))
+    # Event 2: BUY trade hits ask at 100.02 for 10 lots
+    s2 = _snap(2, ((100.00, 20), (99.99, 50)), ((100.02, 15), (100.03, 40)))
+
+    events = [
+        LOBEvent(1, 10, "B", "ADD", 99.99, 20),
+        LOBEvent(2, 20, "A", "TRADE", 100.02, 10, aggressor_side="BUY"),
+    ]
+    buckets = aggregate_ofi_buckets([s0, s1, s2], bucket_size=2, max_levels=2)
+    tvi = compute_signed_trade_volume_imbalance(events, bucket_size=2)
+
+    assert buckets.ofi_l1[0] == pytest.approx(10.0)
+    assert buckets.ofi_levels[0, 1] == pytest.approx(20.0)  # Level-2 quote add captured!
+    assert tvi[0] == pytest.approx(10.0)  # Trade baseline ignores L2 quote add

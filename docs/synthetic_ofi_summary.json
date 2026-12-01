@@ -1,0 +1,200 @@
+[
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": 0.1351,
+    "oos_ic": 0.3923,
+    "directional_hit_rate": 0.6597,
+    "rmse": 0.02269,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": 0.1289,
+    "oos_ic": 0.392,
+    "directional_hit_rate": 0.6736,
+    "rmse": 0.02277,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": 0.0721,
+    "oos_ic": 0.3062,
+    "directional_hit_rate": 0.5694,
+    "rmse": 0.0235,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": 0.0666,
+    "oos_ic": 0.3359,
+    "directional_hit_rate": 0.6471,
+    "rmse": 0.05243,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": 0.0755,
+    "oos_ic": 0.3434,
+    "directional_hit_rate": 0.6601,
+    "rmse": 0.05218,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": 0.0747,
+    "oos_ic": 0.3308,
+    "directional_hit_rate": 0.6275,
+    "rmse": 0.05221,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": 0.1048,
+    "oos_ic": 0.3484,
+    "directional_hit_rate": 0.6351,
+    "rmse": 0.07492,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": 0.108,
+    "oos_ic": 0.3527,
+    "directional_hit_rate": 0.6351,
+    "rmse": 0.07479,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": 0.1018,
+    "oos_ic": 0.3416,
+    "directional_hit_rate": 0.6149,
+    "rmse": 0.07505,
+    "scenario": "controlled_order_flow_shocks"
+  },
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": -0.0001,
+    "oos_ic": -0.0029,
+    "directional_hit_rate": 0.4737,
+    "rmse": 0.01429,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": -0.0182,
+    "oos_ic": -0.0065,
+    "directional_hit_rate": 0.4887,
+    "rmse": 0.01442,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 1,
+    "n_train": 239,
+    "n_test": 159,
+    "oos_r2": -0.0009,
+    "oos_ic": -0.0183,
+    "directional_hit_rate": 0.4436,
+    "rmse": 0.0143,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": -0.003,
+    "oos_ic": -0.0093,
+    "directional_hit_rate": 0.381,
+    "rmse": 0.02376,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": -0.0098,
+    "oos_ic": -0.0221,
+    "directional_hit_rate": 0.3946,
+    "rmse": 0.02384,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 3,
+    "n_train": 237,
+    "n_test": 157,
+    "oos_r2": -0.007,
+    "oos_ic": 0.0043,
+    "directional_hit_rate": 0.415,
+    "rmse": 0.02381,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "ofi_l1",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": 0.0036,
+    "oos_ic": 0.0996,
+    "directional_hit_rate": 0.4507,
+    "rmse": 0.03065,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "ofi_multilevel_k3",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": -0.0018,
+    "oos_ic": 0.0236,
+    "directional_hit_rate": 0.4507,
+    "rmse": 0.03073,
+    "scenario": "no_shock_balanced_control"
+  },
+  {
+    "model_name": "signed_trade_volume_baseline",
+    "horizon_buckets": 5,
+    "n_train": 235,
+    "n_test": 155,
+    "oos_r2": -0.0024,
+    "oos_ic": 0.0077,
+    "directional_hit_rate": 0.4507,
+    "rmse": 0.03074,
+    "scenario": "no_shock_balanced_control"
+  }
+]
