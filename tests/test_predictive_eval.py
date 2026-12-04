@@ -1,0 +1,83 @@
+"""Tests for purged walk-forward OOS evaluation, embargoing, and Newey-West HAC stats."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from microstructure.evaluation.predictive import (
+    compute_mincer_zarnowitz_hac_tstat,
+    evaluate_predictor_oos,
+    evaluate_walk_forward_oos,
+)
+from microstructure.flow.ofi import aggregate_ofi_buckets
+from microstructure.simulation.synthetic_lob import simulate_lob_stream
+
+
+def test_walk_forward_purged_embargoed_eval_on_shock_vs_noshock() -> None:
+    shock = simulate_lob_stream(n_buckets=400, bucket_size=15, shock_strength=0.65, seed=42)
+    b_shock = aggregate_ofi_buckets(shock.snapshots, bucket_size=15, max_levels=5)
+
+    wf_shock = evaluate_walk_forward_oos(
+        model_name="ofi_l1",
+        features=b_shock.ofi_l1,
+        mid_prices=b_shock.mid_end,
+        horizon_buckets=3,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+        embargo_buckets=2,
+    )
+    assert wf_shock.n_folds >= 4
+    assert wf_shock.oos_r2 > 0.05
+    assert wf_shock.hac_t_stat > 2.0
+    assert wf_shock.hac_p_value < 0.05
+    assert wf_shock.folds[0].n_train == 160 - 3 - 2  # verified purge + embargo gap
+
+    # Falsification control: symmetric balanced stream yields insignificant HAC t-stat
+    ctrl = simulate_lob_stream(n_buckets=400, bucket_size=15, shock_strength=0.0, seed=108)
+    b_ctrl = aggregate_ofi_buckets(ctrl.snapshots, bucket_size=15, max_levels=5)
+    wf_ctrl = evaluate_walk_forward_oos(
+        model_name="ofi_l1",
+        features=b_ctrl.ofi_l1,
+        mid_prices=b_ctrl.mid_end,
+        horizon_buckets=3,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+        embargo_buckets=2,
+    )
+    assert abs(wf_ctrl.hac_t_stat) < 1.96
+    assert wf_ctrl.oos_r2 < 0.03
+
+
+def test_newey_west_hac_shrinks_tstat_under_overlapping_autocorrelation() -> None:
+    rng = np.random.default_rng(7)
+    n = 300
+    # Persistent regressor + overlapping MA(4) errors -> positive score autocorrelation x_t * u_t
+    x_raw = rng.normal(size=n)
+    x = np.convolve(x_raw, np.ones(4), mode="same")
+    eps_iid = rng.normal(size=n)
+    u = np.convolve(eps_iid, np.ones(5), mode="same")
+    y = 0.25 * x + u
+
+    design = np.column_stack([np.ones(n), x])
+    beta = np.linalg.lstsq(design, y, rcond=None)[0]
+    resid = y - design @ beta
+    s2 = float(np.dot(resid, resid)) / (n - 2)
+    naive_se = float(np.sqrt(np.linalg.inv(design.T @ design)[1, 1] * s2))
+    naive_t = float(beta[1]) / naive_se
+
+    hac_t_lag0, _ = compute_mincer_zarnowitz_hac_tstat(y, x, nlags=0)
+    hac_t_lag5, _ = compute_mincer_zarnowitz_hac_tstat(y, x, nlags=5)
+    assert abs(hac_t_lag5) < abs(naive_t)
+    assert abs(hac_t_lag5) < abs(hac_t_lag0)
+
+
+def test_embargo_and_validation_errors() -> None:
+    with pytest.raises(ValueError, match="embargo_buckets"):
+        evaluate_predictor_oos(
+            model_name="bad",
+            features=np.zeros(100),
+            mid_prices=np.zeros(100),
+            horizon_buckets=1,
+            embargo_buckets=-1,
+        )

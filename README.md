@@ -1,32 +1,35 @@
 # Market Microstructure Intelligence
 
-**Status:** Minimum Viable Research Demonstration (Deterministic L2 LOB + Exact Cont–Kukanov–Stoikov OFI + Held-Out Synthetic Experiment)
+[![CI](https://github.com/mohitkumar003/market-microstructure-intelligence/actions/workflows/ci.yml/badge.svg)](https://github.com/mohitkumar003/market-microstructure-intelligence/actions/workflows/ci.yml)
 
-Quantitative research on limit order book (LOB) dynamics, event-level Order Flow Imbalance (OFI), and short-horizon mid-price predictability.
+**Status:** Research Framework (Level-2 LOB Engine, Exact & Depth-Normalized CKS OFI, Purged Walk-Forward + Newey–West HAC Evaluation, Interpretable L2 Detectors & Public LOBSTER AAPL Study)
 
-> [!NOTE]
-> **Synthetic Simulation Only:** All results and charts currently reported in this repository come from a deterministic **synthetic Level-2 LOB simulation** comparing a controlled order-flow shock regime against a balanced no-shock control. They validate order-book invariants and OFI estimation math and **are not empirical findings from live exchange feeds**.
+Quantitative research on Level-2 limit order book (LOB) dynamics, Cont–Kukanov–Stoikov Order Flow Imbalance (OFI), trade-direction inference, microstructure event detection, and short-horizon out-of-sample price predictability.
 
----
-
-## Motivation & Research Questions
-
-In electronic limit order books, passive queue additions and cancellations carry substantial supply/demand information before trades print. Evaluating only signed executed trades omits queue-building and liquidity-withdrawal dynamics inside the order book.
-
-This project investigates three core questions in a clean, reproducible simulation environment:
-- **Q1 (Book Invariants & Exact OFI):** Can a deterministic Level-2 LOB state engine enforce non-crossed book invariants and compute exact event-level **Cont, Kukanov & Stoikov (2014)** Level-1 and Multi-Level OFI across all price-level transitions?
-- **Q2 (Incremental Predictive Value vs. Trade Baseline):** On a **strictly held-out chronological test period** (with target-overlap purging), do Level-1 OFI and Multi-Level OFI predict short-horizon mid-price changes ($\Delta M_{t \to t+h}$) better than a separate **Signed Trade-Volume Imbalance** baseline?
-- **Q3 (No-Shock Falsification Control):** Under a symmetric balanced arrival/cancellation regime without directional shocks, does out-of-sample predictability collapse cleanly toward zero?
+> [!IMPORTANT]
+> **Synthetic vs. Public Exchange Data Boundary:**
+> - **Synthetic Experiment (`run_ofi_experiment.py`):** Evaluates order-book invariants and OFI predictability on controlled AR(1) order-flow shock streams vs. symmetric no-shock falsification controls. Because the synthetic shock stream embeds a persistent latent AR(1) driver across buckets, high synthetic $R^2_{\text{OOS}}$ demonstrates estimator & purge correctness rather than real-market alpha.
+> - **Public Exchange Study (`run_public_lobster_study.py`):** Empirical walk-forward, Newey–West HAC, declustered/FDR-corrected detector event-study, and throughput evaluation on **49,999 real NASDAQ TotalView-ITCH events** from a **single equity trading day** (**LOBSTER `AAPL` `2012-06-21`, 5-level sample**) with intraday regime sensitivity across Open, Midday, and Close—this is **not** broad multi-asset or multi-day validation.
 
 ---
 
-## Methodology
+## 1. Research Problem & Motivation
 
-### 1. Deterministic L2 Limit Order Book (`src/microstructure/orderbook/lob.py`)
-Maintains tick-aligned price levels (`_bids`, `_asks`), validates positive quantities and monotonic timestamps, rejects over-cancellations or trades missing `aggressor_side`, and enforces `best_bid < best_ask` after every event.
+Top-of-book trades alone miss passive limit additions and cancellations that alter queue depth ahead of price moves. Studying order-book imbalance, liquidity depletion, and passive replenishment requires:
+1. Enforcing strict order-book state invariants and distinguishing Level-2 price-level depth from Level-3 order-ID reconstruction.
+2. Isolating incremental predictive signal of L1 and depth-normalized Multi-Level OFI over signed trade-volume baselines (and Lee–Ready / tick-rule trade classification when aggressor tags are absent).
+3. Preventing forward-target overlap leakage and over-confident $t$-statistics via purged/embargoed walk-forward evaluation and Newey–West HAC standard errors.
+4. Evaluating anomaly/microstructure detectors through post-event mid-price impact and spread-change event studies rather than unverified heuristics.
 
-### 2. Event-Level Cont–Kukanov–Stoikov (2014) OFI (`src/microstructure/flow/ofi.py`)
-At event transition $t-1 \to t$ and depth level $m \in \{1, \dots, K\}$:
+---
+
+## 2. Methodology & Mathematical Foundations
+
+### A. Level-2 Limit Order Book (`src/microstructure/orderbook/lob.py`)
+`LimitOrderBook` tracks tick-aligned aggregated price-level depth (`_bids`, `_asks`), explicitly scoped as an **L2 aggregated book** (not Level-3 order-ID queue priority). It validates positive finite prices/quantities, monotonic nanosecond timestamps, coherent `TRADE` side vs. `aggressor_side` (`BUY` hits Ask, `SELL` hits Bid), touch-execution or explicit multi-level sweep rules, and configurable two-sided vs. empty-side recovery (`require_two_sided`).
+
+### B. Exact, Multi-Level & Depth-Normalized OFI (`src/microstructure/flow/ofi.py`)
+For event transition $t-1 \to t$ and depth rank $m \in \{1, \dots, K\}$ (Cont, Kukanov & Stoikov, 2014):
 
 $$e_t^{B,(m)} = \mathbb{I}(P_t^{B,(m)} \ge P_{t-1}^{B,(m)})\,q_t^{B,(m)} - \mathbb{I}(P_t^{B,(m)} \le P_{t-1}^{B,(m)})\,q_{t-1}^{B,(m)}$$
 
@@ -34,117 +37,136 @@ $$e_t^{A,(m)} = \mathbb{I}(P_t^{A,(m)} \le P_{t-1}^{A,(m)})\,q_t^{A,(m)} - \math
 
 $$\text{OFI}_t^{(m)} = e_t^{B,(m)} - e_t^{A,(m)}$$
 
-Bucketed features sum consecutive event transitions over fixed 15-event windows.
+- **Causal Depth Normalization (`ofi_norm_k3`):** Following Xu, Gould & Howison (2019), bucketed $\text{OFI}_b^{(m)}$ is divided by within-bucket mean resting depth $\bar{Q}_b$ across top-$K$ levels (zero future depth leakage).
+- **Trade-Volume & Lee–Ready Baselines (`src/microstructure/flow/baselines.py`):** Computes signed aggressive volume (`classify_trade_direction`), prioritizing explicit aggressor tags and falling back to **Lee–Ready (1991)** midpoint quote comparison plus **tick-rule** inference for midpoint/unquoted prints.
 
-### 3. Separate Trade-Volume Baseline (`src/microstructure/flow/baselines.py`)
-Computes `Signed Trade-Volume Imbalance` ($+q_t$ for buyer-initiated trades, $-q_t$ for seller-initiated trades), ignoring quote additions and cancellations, to isolate the value of order-book queue updates.
+### C. Purged Walk-Forward & Newey–West HAC (`src/microstructure/evaluation/predictive.py`)
+- **Purging & Embargo:** Every training target $\Delta M_{t \to t+h}$ resolves strictly before `test_start` (`train_end = test_start - horizon - embargo`).
+- **Newey–West (1987) HAC Standard Errors:** Evaluates OOS calibration regression $y_{\text{test}} = c_0 + c_1 \hat{y}_{\text{test}} + \varepsilon_t$ with Bartlett-kernel HAC lags ($\ge h$) to prevent inflated $t$-statistics on overlapping multi-bucket targets ($h > 1$).
 
-### 4. Purged Held-Out Predictive Evaluation (`src/microstructure/evaluation/predictive.py`)
-Uses a chronological 60%/40% split over 400 buckets, purging `h` overlapping buckets at the boundary so every training target $\Delta M_{b \to b+h}$ resolves strictly before the held-out test window. OLS coefficients are fitted only on training data and evaluated out-of-sample ($R^2_{\text{OOS}}$, Information Coefficient, directional hit rate, RMSE).
+### D. Interpretable L2 Detectors & Event Studies (`src/microstructure/detectors/events.py`)
+1. `large_trade_sweep`: Aggressive trade $\ge 2.5\times$ trailing causal median trade size or consuming $\ge 70\%$ of L1 resting touch.
+2. `touch_depletion`: L1 depth drops $\ge 60\%$ or touch price retreats.
+3. `absorption_candidate`: Heavy touch trade ($\ge 65\%$ of L1 size) where resting touch price holds immediately post-trade.
+4. `passive_replenishment_candidate`: Same-side `ADD` at the exact traded price within 5 events reloading $\ge 50\%$ of depleted volume. *(Explicitly treated as an L2 candidate only—not proof of hidden iceberg orders without L3 order IDs.)*
+5. `fit_predict_isolation_forest`: `StandardScaler` + `IsolationForest` fitted strictly on training buckets and scored out-of-sample.
+
+Every rule detector is evaluated **strictly post-event** (`snapshots[i+1 + h] - snapshots[i+1]`) after **horizon-gap declustering (`gap >= h`)** so post-event evaluation windows never overlap, alongside full-stream **Newey–West HAC $t$-stats** (`nlags >= 2*h`) and **Benjamini–Hochberg FDR $q$-values** across all tested hypotheses.
 
 ---
 
-## How to Run
+## 3. Repository Architecture
 
-### Setup (Python 3.12)
+```text
+market-microstructure-intelligence/
+├── .github/workflows/ci.yml   # GitHub Actions CI (pytest, Ruff, strict mypy)
+├── pyproject.toml             # Dependencies & strict tool configs
+├── data/
+│   ├── README.md              # Commercial vs. public data exclusion policy
+│   └── synthetic/
+├── docs/
+│   ├── synthetic_ofi_summary.json
+│   ├── public_lobster_summary.json
+│   └── figures/               # Reproducible synthetic & AAPL LOBSTER SVGs
+├── scripts/
+│   ├── run_ofi_experiment.py
+│   └── run_public_lobster_study.py
+├── src/microstructure/
+│   ├── data/lobster.py        # Public LOBSTER ITCH sample parser
+│   ├── orderbook/lob.py       # Level-2 deterministic LOB state engine
+│   ├── flow/                  # ofi.py (CKS + depth-norm OFI), baselines.py (Lee-Ready/TVI)
+│   ├── detectors/events.py    # L2 detectors, IsolationForest OOS, event studies
+│   ├── simulation/            # synthetic_lob.py (controlled shock vs. null control)
+│   └── evaluation/            # predictive.py (walk-forward + NW HAC), plots.py
+└── tests/                     # Offline pytest unit, invariant, HAC & detector suite
+```
+
+---
+
+## 4. Installation & Reproduction
+
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-```
 
-*(Note: On Windows hosts where Application Control blocks `mypyc` compiled extensions in `mypy`, reinstall pure-Python `mypy` via `python -m pip install --no-binary mypy --no-deps --force-reinstall mypy`.)*
-
-### Run Offline Test Suite, Linter & Type Checker
-```powershell
 python -m pytest --cov=microstructure --cov-report=term-missing -v
 ruff check src tests scripts
 python -m mypy --config-file pyproject.toml src tests scripts
+
+python scripts/run_ofi_experiment.py
+python scripts/run_public_lobster_study.py
 ```
 
-### Run Reproducible Synthetic OFI Experiment
-```powershell
-python scripts/run_ofi_experiment.py
-```
+### Public LOBSTER Data Attribution, Access & Independent Reproduction
+- **Data Source & Attribution:** Empirical validation uses NASDAQ TotalView-ITCH 5-level sample data (`AAPL`, `2012-06-21`, `09:30:00`–`16:00:00 ET`) from **LOBSTER (Limit Order Book System)** ([lobsterdata.com](https://lobsterdata.com/); Huang & Polak, 2011).
+- **No Redistribution / Exclusion Policy:** Raw LOBSTER CSV files are **not** included, tracked, or redistributed in this repository (`data/raw/` is strictly excluded via `.gitignore`). Use of LOBSTER data remains governed by LOBSTER's access and sample-data terms.
+- **Independent Download:** To reproduce Experiment B using official files, download the complimentary 5-level `AAPL` (`2012-06-21`) sample directly from [https://lobsterdata.com/info/DataSamples.php](https://lobsterdata.com/info/DataSamples.php) and extract `AAPL_2012-06-21_34200000_57600000_message_5.csv` and `AAPL_2012-06-21_34200000_57600000_orderbook_5.csv` into `data/raw/lobster/` (for institutional/academic historical coverage beyond the free sample, LOBSTER requires registered account access). When these two files exist in `data/raw/lobster/`, `scripts/run_public_lobster_study.py` reads them directly without downloading; otherwise `download_lobster_sample()` retrieves the public `LOBSTER_SampleFile_AAPL_2012-06-21_5` CSVs from the cited Hugging Face educational mirror into gitignored `data/raw/lobster/` for local-only reproduction.
 
 ---
 
-## Reproducible Held-Out Synthetic Results (400 Buckets × 15 Events)
+## 5. Experimental Results
 
-Generated deterministically by `scripts/run_ofi_experiment.py` (saved to [synthetic_ofi_summary.json](docs/synthetic_ofi_summary.json)):
+### Experiment A — Synthetic L2 LOB Simulation (400 Buckets × 15 Events)
+From [synthetic_ofi_summary.json](docs/synthetic_ofi_summary.json):
 
-### Scenario A: Controlled Order-Flow Shocks (`shock_strength=0.65`, `seed=42`)
+#### Scenario A: Controlled Shock Stream (`shock_strength=0.65`, `seed=42`)
 
-| Horizon | Model | Held-Out $R^2_{\text{OOS}}$ | Held-Out IC | Directional Hit Rate | RMSE |
-| :---: | :--- | :---: | :---: | :---: | :---: |
-| `h = 1` | **Level-1 OFI** | **`0.1351`** | **`0.3923`** | `65.97%` | `0.02269` |
-| `h = 1` | **Multi-Level OFI ($K=3$)** | `0.1289` | `0.3920` | **`67.36%`** | `0.02277` |
-| `h = 1` | Signed Trade-Volume Baseline | `0.0721` | `0.3062` | `56.94%` | `0.02350` |
-| `h = 3` | Level-1 OFI | `0.0666` | `0.3359` | `64.71%` | `0.05243` |
-| `h = 3` | **Multi-Level OFI ($K=3$)** | **`0.0755`** | **`0.3434`** | **`66.01%`** | **`0.05218`** |
-| `h = 3` | Signed Trade-Volume Baseline | `0.0747` | `0.3308` | `62.75%` | `0.05221` |
-| `h = 5` | Level-1 OFI | `0.1048` | `0.3484` | `63.51%` | `0.07492` |
-| `h = 5` | **Multi-Level OFI ($K=3$)** | **`0.1080`** | **`0.3527`** | **`63.51%`** | **`0.07479`** |
-| `h = 5` | Signed Trade-Volume Baseline | `0.1018` | `0.3416` | `61.49%` | `0.07505` |
+| Horizon | Model | $R^2_{\text{OOS}}$ | IC | Hit Rate | HAC $t$ | RMSE |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| `h = 1` | **Level-1 OFI** | **`0.1351`** | **`0.3923`** | `65.97%` | `4.98` | `0.02269` |
+| `h = 1` | Multi-Level OFI ($K=3$) | `0.1289` | `0.3920` | **`67.36%`** | `4.92` | `0.02277` |
+| `h = 1` | Trade-Vol Baseline | `0.0721` | `0.3062` | `56.94%` | `3.76` | `0.02350` |
+| `h = 3` | **Multi-Level OFI ($K=3$)** | **`0.0755`** | **`0.3434`** | **`66.01%`** | `3.51` | **`0.05218`** |
+| `h = 3` | Trade-Vol Baseline | `0.0747` | `0.3308` | `62.75%` | `3.64` | `0.05221` |
+| `h = 5` | **Multi-Level OFI ($K=3$)** | **`0.1080`** | **`0.3527`** | **`63.51%`** | `3.21` | **`0.07479`** |
 
 ![Controlled Order-Flow Shocks](docs/figures/ofi_controlled_shock.svg)
 
-### Scenario B: No-Shock Balanced Control (`shock_strength=0.0`, `seed=108`)
+#### Scenario B: No-Shock Balanced Control (`shock_strength=0.0`, `seed=108`)
 
-| Horizon | Model | Held-Out $R^2_{\text{OOS}}$ | Held-Out IC | Directional Hit Rate | RMSE |
-| :---: | :--- | :---: | :---: | :---: | :---: |
-| `h = 1` | Level-1 OFI | `-0.0001` | `-0.0029` | `47.37%` | `0.01429` |
-| `h = 1` | Multi-Level OFI ($K=3$) | `-0.0182` | `-0.0065` | `48.87%` | `0.01442` |
-| `h = 1` | Signed Trade-Volume Baseline | `-0.0009` | `-0.0183` | `44.36%` | `0.01430` |
-| `h = 3` | Level-1 OFI | `-0.0030` | `-0.0093` | `38.10%` | `0.02376` |
-| `h = 3` | Multi-Level OFI ($K=3$) | `-0.0098` | `-0.0221` | `39.46%` | `0.02384` |
-| `h = 3` | Signed Trade-Volume Baseline | `-0.0070` | `0.0043` | `41.50%` | `0.02381` |
-| `h = 5` | Level-1 OFI | `0.0036` | `0.0996` | `45.07%` | `0.03065` |
-| `h = 5` | Multi-Level OFI ($K=3$) | `-0.0018` | `0.0236` | `45.07%` | `0.03073` |
-| `h = 5` | Signed Trade-Volume Baseline | `-0.0024` | `0.0077` | `45.07%` | `0.03074` |
+| Horizon | Model | $R^2_{\text{OOS}}$ | IC | Hit Rate | HAC $t$ | RMSE |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| `h = 1` | Level-1 OFI | `-0.0001` | `-0.0029` | `47.37%` | `-0.04` | `0.01429` |
+| `h = 1` | Multi-Level OFI ($K=3$) | `-0.0182` | `-0.0065` | `48.87%` | `-0.09` | `0.01442` |
+| `h = 1` | Trade-Vol Baseline | `-0.0009` | `-0.0183` | `44.36%` | `-0.23` | `0.01430` |
 
 ![No-Shock Balanced Control](docs/figures/ofi_no_shock_control.svg)
 
----
+### Experiment B — Public LOBSTER `AAPL` (`2012-06-21`, Single Equity Trading Day)
+From [public_lobster_summary.json](docs/public_lobster_summary.json) (5-fold purged/embargoed expanding walk-forward on first 49,999 morning events, `bucket_size=25`, `embargo=2`, $N \approx 999$ OOS buckets):
+- **Processing Throughput:** `49,999` real ITCH events processed across CKS OFI, depth normalization, trade baseline, and all 4 L2 detectors in **`0.502s` (`99,561.1 events/sec`)**.
 
-## Repository Structure
+| Horizon | Model | $R^2_{\text{OOS}}$ | IC | Hit Rate | HAC $t$ | $p$-value |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| `h = 1` | **Depth-Norm OFI ($K=3$)** | **`0.0312`** | **`0.1881`** | `57.35%` | **`6.33`** | `< 0.0001` |
+| `h = 1` | Multi-Level OFI ($K=3$) | `0.0244` | `0.1644` | `58.36%` | `5.57` | `< 0.0001` |
+| `h = 1` | Level-1 OFI | `0.0186` | `0.1508` | **`59.15%`** | `5.05` | `< 0.0001` |
+| `h = 1` | Trade-Vol Baseline | `0.0162` | `0.1286` | `55.33%` | `3.85` | `0.0001` |
+| `h = 3` | **Depth-Norm OFI ($K=3$)** | **`0.0341`** | **`0.1743`** | `56.98%` | **`4.91`** | `< 0.0001` |
+| `h = 5` | **Depth-Norm OFI ($K=3$)** | **`0.0283`** | **`0.1482`** | `56.92%` | **`3.86`** | `0.0001` |
 
-```text
-market-microstructure-intelligence/
-├── README.md
-├── LICENSE
-├── .gitignore
-├── pyproject.toml
-├── configs/                 # Reserved for instrument & detector configs
-├── data/
-│   ├── README.md
-│   └── synthetic/           # Reserved for synthetic fixtures
-├── docs/
-│   └── figures/             # Reproducible SVG plots from synthetic experiments
-├── notebooks/               # Reserved for read-only empirical notebooks
-├── scripts/                 # Runnable experiment entry points
-├── src/
-│   └── microstructure/
-│       ├── orderbook/       # lob.py (L2 LimitOrderBook & invariants)
-│       ├── flow/            # ofi.py (exact CKS OFI), baselines.py (signed trade volume)
-│       ├── simulation/      # synthetic_lob.py (controlled-shock & balanced LOB streams)
-│       └── evaluation/      # predictive.py (purged held-out OOS), plots.py (SVG charts)
-└── tests/                   # Offline pytest unit & invariant tests
-```
+- **Intraday Regime Sensitivity (`AAPL 2012-06-21`, `h = 1` Walk-Forward $R^2_{\text{OOS}}$):**
+  - Open (`0..50k`): Depth-Norm $K=3$ `0.0312` (`t=6.33`) vs. L1 `0.0186` (`t=5.05`) vs. Trade-Vol `0.0162` (`t=3.85`).
+  - Midday (`100k..150k`): Depth-Norm $K=3$ `0.0240` (`t=4.41`) vs. L1 `0.0095` (`t=2.41`) vs. Trade-Vol `0.0158` (`t=3.19`).
+  - Close (`250k..300k`): Depth-Norm $K=3$ `0.0376` (`t=6.95`) vs. L1 `0.0340` (`t=7.41`) vs. Trade-Vol `0.0170` (`t=8.12`).
 
----
+- **Declustered & FDR-Controlled Post-Detection Event Studies (`h = 10` events post-trigger, `gap >= 10`):**
+  - `large_trade_sweep` ($n_{\text{raw}}=3{,}309 \to n_{\text{dec}}=1{,}515$): signed mid `+$0.0202`, abs mid `$0.0312` vs `$0.0253` (declustered $t=6.70$, HAC $t=7.77$, BH $q < 10^{-10}$).
+  - `touch_depletion` ($n_{\text{raw}}=6{,}757 \to n_{\text{dec}}=2{,}861$): abs mid `$0.0303` vs `$0.0249` ($t_{\text{dec}}=7.96$, HAC $t=10.64$, $q < 10^{-14}$), spread reverts `-$0.0165`.
+  - `absorption_candidate` ($n_{\text{raw}}=1{,}293 \to n_{\text{dec}}=788$): signed continuation `+$0.0267`, abs mid `$0.0365` vs `$0.0254` ($t_{\text{dec}}=8.39$, HAC $t=8.82$, $q < 10^{-15}$), spread widens `+$0.0199`.
+  - `passive_replenishment_candidate` ($n_{\text{raw}}=378 \to n_{\text{dec}}=245$): abs mid `$0.0352` vs `$0.0256` ($t_{\text{dec}}=3.82$, HAC $t=3.48$, BH $q = 0.0005$), spread widens `+$0.0441`.
+- **Isolation Forest OOS:** Trained on first `999` buckets (`contamination=0.05`); flagged `34 / 1,000` held-out test buckets.
 
-## Limitations & Planned Future Work
-
-- **Synthetic Data Only:** No exchange MBO/MBP data has been downloaded or evaluated; live market microstructure exhibits non-stationary liquidity, tick-size regimes, implied spreads, and latency dynamics absent from a stylized simulator.
-- **Unimplemented Planned Modules:** Volume-clock **VPIN**, MBO hidden-liquidity/iceberg replenishment estimation, scheduled execution footprint detection, L2 liquidity-shock diagnostics, and Hawkes-process arrival baselines remain future milestones.
+![Public LOBSTER AAPL Walk-Forward](docs/figures/ofi_public_lobster_aapl.svg)
 
 ---
 
-## Data & Reproducibility Policy
+## 6. Limitations & Future Directions
 
-- **No commercial market data files, private execution logs, employer references, or API credentials are committed.**
-- All `data/raw/`, `data/processed/`, `.env`, and binary tick files are excluded via `.gitignore`.
+- **L2 vs. L3 Queue Reconstruction:** `LimitOrderBook` models aggregated price-level L2 snapshots, not individual order-ID queue priorities. True iceberg detection requires L3 MBO order tracking.
+- **Single-Day Sample Equity Scope:** The public LOBSTER run covers 49,999 morning events on `AAPL` (`2012-06-21`). Cross-asset multi-day commodity/futures tick validation (when licensed CME/ICE MBP feeds are available) and Hawkes-process arrival modeling remain future work.
+- **No Latency/Execution Cost Simulation:** Predictability $R^2_{\text{OOS}}$ measures mid-price movement before bid-ask crossing, queue slippage, and exchange fees.
 
 ## License
 

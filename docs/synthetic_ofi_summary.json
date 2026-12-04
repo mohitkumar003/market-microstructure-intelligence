@@ -8,6 +8,8 @@
     "oos_ic": 0.3923,
     "directional_hit_rate": 0.6597,
     "rmse": 0.02269,
+    "hac_t_stat": 4.98,
+    "hac_p_value": 0.0,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -19,6 +21,8 @@
     "oos_ic": 0.392,
     "directional_hit_rate": 0.6736,
     "rmse": 0.02277,
+    "hac_t_stat": 4.92,
+    "hac_p_value": 0.0,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -30,6 +34,8 @@
     "oos_ic": 0.3062,
     "directional_hit_rate": 0.5694,
     "rmse": 0.0235,
+    "hac_t_stat": 3.76,
+    "hac_p_value": 0.0002,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -41,6 +47,8 @@
     "oos_ic": 0.3359,
     "directional_hit_rate": 0.6471,
     "rmse": 0.05243,
+    "hac_t_stat": 3.46,
+    "hac_p_value": 0.0005,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -52,6 +60,8 @@
     "oos_ic": 0.3434,
     "directional_hit_rate": 0.6601,
     "rmse": 0.05218,
+    "hac_t_stat": 3.51,
+    "hac_p_value": 0.0004,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -63,6 +73,8 @@
     "oos_ic": 0.3308,
     "directional_hit_rate": 0.6275,
     "rmse": 0.05221,
+    "hac_t_stat": 3.64,
+    "hac_p_value": 0.0003,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -74,6 +86,8 @@
     "oos_ic": 0.3484,
     "directional_hit_rate": 0.6351,
     "rmse": 0.07492,
+    "hac_t_stat": 3.15,
+    "hac_p_value": 0.0016,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -85,6 +99,8 @@
     "oos_ic": 0.3527,
     "directional_hit_rate": 0.6351,
     "rmse": 0.07479,
+    "hac_t_stat": 3.21,
+    "hac_p_value": 0.0013,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -96,6 +112,8 @@
     "oos_ic": 0.3416,
     "directional_hit_rate": 0.6149,
     "rmse": 0.07505,
+    "hac_t_stat": 3.15,
+    "hac_p_value": 0.0016,
     "scenario": "controlled_order_flow_shocks"
   },
   {
@@ -107,6 +125,8 @@
     "oos_ic": -0.0029,
     "directional_hit_rate": 0.4737,
     "rmse": 0.01429,
+    "hac_t_stat": -0.04,
+    "hac_p_value": 0.9684,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -118,6 +138,8 @@
     "oos_ic": -0.0065,
     "directional_hit_rate": 0.4887,
     "rmse": 0.01442,
+    "hac_t_stat": -0.09,
+    "hac_p_value": 0.9321,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -129,6 +151,8 @@
     "oos_ic": -0.0183,
     "directional_hit_rate": 0.4436,
     "rmse": 0.0143,
+    "hac_t_stat": -0.23,
+    "hac_p_value": 0.8166,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -140,6 +164,8 @@
     "oos_ic": -0.0093,
     "directional_hit_rate": 0.381,
     "rmse": 0.02376,
+    "hac_t_stat": -0.13,
+    "hac_p_value": 0.8974,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -151,6 +177,8 @@
     "oos_ic": -0.0221,
     "directional_hit_rate": 0.3946,
     "rmse": 0.02384,
+    "hac_t_stat": -0.32,
+    "hac_p_value": 0.75,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -162,6 +190,8 @@
     "oos_ic": 0.0043,
     "directional_hit_rate": 0.415,
     "rmse": 0.02381,
+    "hac_t_stat": 0.05,
+    "hac_p_value": 0.9634,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -173,6 +203,8 @@
     "oos_ic": 0.0996,
     "directional_hit_rate": 0.4507,
     "rmse": 0.03065,
+    "hac_t_stat": 1.8,
+    "hac_p_value": 0.0718,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -184,6 +216,8 @@
     "oos_ic": 0.0236,
     "directional_hit_rate": 0.4507,
     "rmse": 0.03073,
+    "hac_t_stat": 0.48,
+    "hac_p_value": 0.6294,
     "scenario": "no_shock_balanced_control"
   },
   {
@@ -195,6 +229,8 @@
     "oos_ic": 0.0077,
     "directional_hit_rate": 0.4507,
     "rmse": 0.03074,
+    "hac_t_stat": 0.09,
+    "hac_p_value": 0.9312,
     "scenario": "no_shock_balanced_control"
   }
 ]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from microstructure.orderbook.lob import LimitOrderBook, LOBEvent, LOBInvariantError
@@ -40,12 +42,21 @@ def test_lob_rejects_crossed_book_overcancel_out_of_order_and_missing_aggressor(
         lob.apply(LOBEvent(1, 10, "B", "ADD", 100.01, 5))
 
     lob2 = LimitOrderBook(tick_size=0.01)
-    lob2.seed_levels(bids={99.99: 20}, asks={100.01: 20})
+    lob2.seed_levels(bids={99.99: 20}, asks={100.01: 20, 100.02: 30})
     with pytest.raises(LOBInvariantError, match="exceeds resting qty"):
         lob2.apply(LOBEvent(1, 10, "A", "CANCEL", 100.01, 25))
 
     with pytest.raises(LOBInvariantError, match="aggressor_side"):
         lob2.apply(LOBEvent(2, 20, "A", "TRADE", 100.01, 5, aggressor_side=None))
+
+    with pytest.raises(LOBInvariantError, match="Incoherent TRADE side"):
+        lob2.apply(LOBEvent(2, 20, "A", "TRADE", 100.01, 5, aggressor_side="SELL"))
+
+    with pytest.raises(LOBInvariantError, match="Non-touch TRADE"):
+        lob2.apply(LOBEvent(2, 20, "A", "TRADE", 100.02, 5, aggressor_side="BUY"))
+
+    with pytest.raises(LOBInvariantError, match="finite and positive"):
+        lob2.apply(LOBEvent(2, 20, "B", "ADD", -1.0, 5))
 
     with pytest.raises(LOBInvariantError, match="qty must be positive"):
         lob2.apply(LOBEvent(3, 30, "B", "ADD", 99.98, 0))
@@ -53,3 +64,19 @@ def test_lob_rejects_crossed_book_overcancel_out_of_order_and_missing_aggressor(
     lob2.apply(LOBEvent(4, 50, "B", "ADD", 99.98, 5))
     with pytest.raises(LOBInvariantError, match="Out-of-order timestamp"):
         lob2.apply(LOBEvent(5, 40, "B", "ADD", 99.98, 5))
+
+
+def test_lob_sweep_and_empty_side_recovery_when_configured() -> None:
+    lob = LimitOrderBook(tick_size=0.01, require_two_sided=False, allow_trade_sweep=True)
+    lob.seed_levels(bids={99.99: 20}, asks={100.01: 15, 100.02: 20})
+
+    # Sweep clears all ask liquidity -> one-sided book returns NaN mid/spread without crashing
+    snap = lob.apply(LOBEvent(1, 10, "A", "TRADE", 100.01, 35, aggressor_side="BUY"))
+    assert snap.ask_prices == ()
+    assert math.isnan(snap.mid_price)
+    assert math.isnan(snap.spread)
+
+    # Replenish ask restores valid two-sided book
+    snap_rep = lob.apply(LOBEvent(2, 20, "A", "ADD", 100.03, 10))
+    assert snap_rep.mid_price == pytest.approx(100.01)
+    assert snap_rep.spread == pytest.approx(0.04)

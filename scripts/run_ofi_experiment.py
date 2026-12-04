@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict
 from pathlib import Path
 
@@ -101,6 +102,8 @@ def _run_scenario(
         d["oos_ic"] = round(r.oos_ic, 4)
         d["directional_hit_rate"] = round(r.directional_hit_rate, 4)
         d["rmse"] = round(r.rmse, 5)
+        d["hac_t_stat"] = round(r.hac_t_stat, 2)
+        d["hac_p_value"] = round(r.hac_p_value, 4)
         records.append(d)
     return records
 
@@ -127,7 +130,10 @@ def main() -> None:
     summary = shock_records + noshock_records
     out_json = repo_root / "docs" / "synthetic_ofi_summary.json"
     out_json.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    logger = logging.getLogger(__name__)
     out_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    logger.info("Wrote synthetic OFI summary to %s", out_json)
     print(json.dumps(summary, indent=2))
 
 

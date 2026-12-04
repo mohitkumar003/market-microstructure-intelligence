@@ -1,7 +1,8 @@
-"""Exact event-level Cont-Kukanov-Stoikov (2014) Order Flow Imbalance (OFI)."""
+"""Exact event-level CKS (2014) OFI and causal depth-normalized Multi-Level OFI."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -55,10 +56,12 @@ def level_order_flow_imbalance(
 
 @dataclass(frozen=True, slots=True)
 class BucketedOFISeries:
-    """Bucket-aggregated Level-1 and Multi-Level OFI vectors aligned with end-of-bucket mids."""
+    """Bucket-aggregated raw & depth-normalized OFI vectors aligned with end-of-bucket mids."""
 
     ofi_l1: FloatArray
     ofi_levels: FloatArray  # shape: (n_buckets, max_levels)
+    ofi_normalized_levels: FloatArray  # shape: (n_buckets, max_levels), Xu-Gould-Howison scaling
+    avg_depth_per_bucket: FloatArray  # shape: (n_buckets,) causal average top-M queue depth
     mid_end: FloatArray
     spread_end: FloatArray
 
@@ -84,16 +87,29 @@ def compute_event_ofi_matrix(
     return out
 
 
+def compute_snapshot_avg_depth(snapshot: BookSnapshot, *, max_levels: int = 5) -> float:
+    """Compute mean resting size across levels 1..max_levels on both sides of a snapshot."""
+    total = 0.0
+    count = 0
+    for lvl in range(1, max_levels + 1):
+        _, qb = snapshot.level("B", lvl)
+        _, qa = snapshot.level("A", lvl)
+        total += float(qb + qa)
+        count += 2
+    return total / float(max(count, 1))
+
+
 def aggregate_ofi_buckets(
     snapshots: Sequence[BookSnapshot],
     *,
     bucket_size: int,
     max_levels: int = 5,
 ) -> BucketedOFISeries:
-    """Aggregate exact event-level OFI into fixed event-count buckets.
+    """Aggregate exact event-level OFI and causal depth-normalized OFI into event buckets.
 
-    ``snapshots`` must contain the initial seeded snapshot followed by ``n_buckets * bucket_size``
-    post-event snapshots so each bucket sums strictly ``bucket_size`` consecutive transitions.
+    Depth normalization follows Xu, Gould & Howison (2019), dividing each bucket's raw OFI
+    vector strictly by that bucket's own average resting depth across top ``max_levels``
+    (zero future depth leakage). ``snapshots`` must start with initial seeded snapshot.
     """
     if bucket_size < 1:
         raise ValueError("bucket_size must be >= 1.")
@@ -107,6 +123,20 @@ def aggregate_ofi_buckets(
     trimmed = event_ofi[:usable_transitions].reshape(n_buckets, bucket_size, max_levels)
     ofi_levels = np.sum(trimmed, axis=1)
 
+    # Causal within-bucket average depth across post-event snapshots in each bucket
+    avg_depths = np.empty(n_buckets, dtype=np.float64)
+    for b in range(n_buckets):
+        start_snap = b * bucket_size + 1
+        end_snap = (b + 1) * bucket_size + 1
+        depths = [
+            compute_snapshot_avg_depth(snapshots[s_idx], max_levels=max_levels)
+            for s_idx in range(start_snap, end_snap)
+        ]
+        mean_d = float(np.mean(depths))
+        avg_depths[b] = mean_d if (math.isfinite(mean_d) and mean_d > 1e-12) else 1.0
+
+    ofi_normalized = ofi_levels / avg_depths[:, np.newaxis]
+
     end_indices = [bucket_size * (b + 1) for b in range(n_buckets)]
     mid_end = np.array([snapshots[i].mid_price for i in end_indices], dtype=np.float64)
     spread_end = np.array([snapshots[i].spread for i in end_indices], dtype=np.float64)
@@ -114,6 +144,8 @@ def aggregate_ofi_buckets(
     return BucketedOFISeries(
         ofi_l1=ofi_levels[:, 0].copy(),
         ofi_levels=ofi_levels,
+        ofi_normalized_levels=ofi_normalized,
+        avg_depth_per_bucket=avg_depths,
         mid_end=mid_end,
         spread_end=spread_end,
     )

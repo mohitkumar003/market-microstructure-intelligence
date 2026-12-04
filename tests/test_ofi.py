@@ -67,3 +67,42 @@ def test_multilevel_ofi_and_separate_trade_volume_baseline() -> None:
     assert buckets.ofi_l1[0] == pytest.approx(10.0)
     assert buckets.ofi_levels[0, 1] == pytest.approx(20.0)  # Level-2 quote add captured!
     assert tvi[0] == pytest.approx(10.0)  # Trade baseline ignores L2 quote add
+
+    # Depth normalization divides by mean top-2 depth across snapshots s1, s2:
+    # s1: (20+25+50+40)/4 = 33.75; s2: (20+15+50+40)/4 = 31.25 => avg = 32.5
+    assert buckets.avg_depth_per_bucket[0] == pytest.approx(32.5)
+    assert buckets.ofi_normalized_levels[0, 0] == pytest.approx(10.0 / 32.5)
+    assert buckets.ofi_normalized_levels[0, 1] == pytest.approx(20.0 / 32.5)
+
+
+def test_lee_ready_and_tick_rule_trade_classification() -> None:
+    from microstructure.flow.baselines import classify_trade_direction
+
+    # Explicit tag overrides quotes
+    assert classify_trade_direction(100.00, aggressor_side="BUY", pre_trade_mid=100.05) == 1
+    assert classify_trade_direction(100.05, aggressor_side="SELL", pre_trade_mid=100.00) == -1
+
+    # Quote rule against pre-trade midpoint
+    assert classify_trade_direction(100.02, pre_trade_mid=100.00) == 1
+    assert classify_trade_direction(99.98, pre_trade_mid=100.00) == -1
+
+    # Midpoint trade falls back to tick rule (uptick/downtick/zero-tick)
+    assert classify_trade_direction(100.00, pre_trade_mid=100.00, prev_trade_price=99.99) == 1
+    assert classify_trade_direction(100.00, pre_trade_mid=100.00, prev_trade_price=100.01) == -1
+    assert (
+        classify_trade_direction(
+            100.00, pre_trade_mid=100.00, prev_trade_price=100.00, prev_trade_sign=-1
+        )
+        == -1
+    )
+
+    # Bucketed baseline falls back to Lee-Ready/tick inference when aggressor_side=None
+    s0 = _snap(0, ((100.00, 20),), ((100.02, 20),))  # mid = 100.01
+    events = [
+        LOBEvent(1, 10, "A", "TRADE", 100.02, 12, aggressor_side=None),  # > 100.01 => BUY (+12)
+        LOBEvent(2, 20, "B", "TRADE", 100.00, 5, aggressor_side=None),   # < 100.01 => SELL (-5)
+    ]
+    tvi = compute_signed_trade_volume_imbalance(
+        events, bucket_size=2, pre_trade_snapshots=[s0, s0]
+    )
+    assert tvi[0] == pytest.approx(7.0)
