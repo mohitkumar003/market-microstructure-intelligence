@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from microstructure.orderbook.lob import BookSnapshot
+from microstructure.orderbook.lob import BookSnapshot, LOBEvent
 
 FloatArray = NDArray[np.float64]
 
@@ -64,6 +64,8 @@ class BucketedOFISeries:
     avg_depth_per_bucket: FloatArray  # shape: (n_buckets,) causal average top-M queue depth
     mid_end: FloatArray
     spread_end: FloatArray
+    t0_ns: int = 0
+    bucket_seconds: float | None = None
 
 
 def compute_event_ofi_matrix(
@@ -99,6 +101,29 @@ def compute_snapshot_avg_depth(snapshot: BookSnapshot, *, max_levels: int = 5) -
     return total / float(max(count, 1))
 
 
+def _finalize_bucketed_ofi(
+    *,
+    ofi_levels: FloatArray,
+    avg_depths: FloatArray,
+    mid_end: FloatArray,
+    spread_end: FloatArray,
+    t0_ns: int = 0,
+    bucket_seconds: float | None = None,
+) -> BucketedOFISeries:
+    safe_depths = np.where(np.isfinite(avg_depths) & (avg_depths > 1e-12), avg_depths, 1.0)
+    ofi_normalized = ofi_levels / safe_depths[:, np.newaxis]
+    return BucketedOFISeries(
+        ofi_l1=ofi_levels[:, 0].copy(),
+        ofi_levels=ofi_levels,
+        ofi_normalized_levels=ofi_normalized,
+        avg_depth_per_bucket=safe_depths,
+        mid_end=mid_end,
+        spread_end=spread_end,
+        t0_ns=t0_ns,
+        bucket_seconds=bucket_seconds,
+    )
+
+
 def aggregate_ofi_buckets(
     snapshots: Sequence[BookSnapshot],
     *,
@@ -132,20 +157,87 @@ def aggregate_ofi_buckets(
             compute_snapshot_avg_depth(snapshots[s_idx], max_levels=max_levels)
             for s_idx in range(start_snap, end_snap)
         ]
-        mean_d = float(np.mean(depths))
-        avg_depths[b] = mean_d if (math.isfinite(mean_d) and mean_d > 1e-12) else 1.0
-
-    ofi_normalized = ofi_levels / avg_depths[:, np.newaxis]
+        avg_depths[b] = float(np.mean(depths))
 
     end_indices = [bucket_size * (b + 1) for b in range(n_buckets)]
     mid_end = np.array([snapshots[i].mid_price for i in end_indices], dtype=np.float64)
     spread_end = np.array([snapshots[i].spread for i in end_indices], dtype=np.float64)
 
-    return BucketedOFISeries(
-        ofi_l1=ofi_levels[:, 0].copy(),
+    return _finalize_bucketed_ofi(
         ofi_levels=ofi_levels,
-        ofi_normalized_levels=ofi_normalized,
-        avg_depth_per_bucket=avg_depths,
+        avg_depths=avg_depths,
         mid_end=mid_end,
         spread_end=spread_end,
+    )
+
+
+def aggregate_ofi_time_buckets(
+    events: Sequence[LOBEvent],
+    snapshots: Sequence[BookSnapshot],
+    *,
+    bucket_seconds: float,
+    max_levels: int = 5,
+) -> BucketedOFISeries:
+    """Aggregate exact event-level OFI and causal depth into wall-clock buckets via ``ts_ns``.
+
+    Empty clock intervals carry forward the latest past mid-price, spread, and average depth
+    strictly causally (zero future-state leakage).
+    """
+    if bucket_seconds <= 0.0:
+        raise ValueError("bucket_seconds must be > 0.")
+    if len(snapshots) != len(events) + 1:
+        raise ValueError("snapshots must have length len(events) + 1.")
+    if not events:
+        raise ValueError("At least one event is required for clock-time bucketing.")
+
+    event_ofi = compute_event_ofi_matrix(snapshots, max_levels=max_levels)
+    t0_ns = snapshots[0].ts_ns
+    t_end_ns = events[-1].ts_ns
+    if t_end_ns < t0_ns:
+        raise ValueError("Event timestamps cannot precede initial snapshot timestamp.")
+
+    step_ns = max(1, int(round(bucket_seconds * 1_000_000_000.0)))
+    n_buckets = int((t_end_ns - t0_ns) // step_ns) + 1
+    if n_buckets < 2:
+        raise ValueError("Time span insufficient to form multiple clock-time buckets.")
+
+    ofi_levels = np.zeros((n_buckets, max_levels), dtype=np.float64)
+    depth_sums = np.zeros(n_buckets, dtype=np.float64)
+    depth_counts = np.zeros(n_buckets, dtype=np.int64)
+    mid_end = np.full(n_buckets, math.nan, dtype=np.float64)
+    spread_end = np.full(n_buckets, math.nan, dtype=np.float64)
+
+    for idx, ev in enumerate(events):
+        b_idx = min(n_buckets - 1, max(0, int((ev.ts_ns - t0_ns) // step_ns)))
+        ofi_levels[b_idx] += event_ofi[idx]
+        post_s = snapshots[idx + 1]
+        depth_sums[b_idx] += compute_snapshot_avg_depth(post_s, max_levels=max_levels)
+        depth_counts[b_idx] += 1
+        mid_end[b_idx] = post_s.mid_price
+        spread_end[b_idx] = post_s.spread
+
+    avg_depths = np.empty(n_buckets, dtype=np.float64)
+    prev_mid = snapshots[0].mid_price
+    prev_spread = snapshots[0].spread
+    prev_depth = compute_snapshot_avg_depth(snapshots[0], max_levels=max_levels)
+    for b in range(n_buckets):
+        if depth_counts[b] > 0:
+            prev_depth = depth_sums[b] / float(depth_counts[b])
+        avg_depths[b] = prev_depth
+        if math.isfinite(mid_end[b]):
+            prev_mid = mid_end[b]
+        else:
+            mid_end[b] = prev_mid
+        if math.isfinite(spread_end[b]):
+            prev_spread = spread_end[b]
+        else:
+            spread_end[b] = prev_spread
+
+    return _finalize_bucketed_ofi(
+        ofi_levels=ofi_levels,
+        avg_depths=avg_depths,
+        mid_end=mid_end,
+        spread_end=spread_end,
+        t0_ns=t0_ns,
+        bucket_seconds=bucket_seconds,
     )

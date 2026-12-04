@@ -80,3 +80,23 @@ def test_lob_sweep_and_empty_side_recovery_when_configured() -> None:
     snap_rep = lob.apply(LOBEvent(2, 20, "A", "ADD", 100.03, 10))
     assert snap_rep.mid_price == pytest.approx(100.01)
     assert snap_rep.spread == pytest.approx(0.04)
+
+
+def test_lob_hidden_trade_preserves_visible_depth_and_checks_coherence() -> None:
+    lob = LimitOrderBook(tick_size=0.01)
+    lob.seed_levels(bids={99.99: 20}, asks={100.03: 25})
+    snap0 = lob.snapshot(event_id=0, ts_ns=0, max_levels=2)
+
+    # Hidden midpoint fill (e.g., LOBSTER Type 5) preserves visible depth & spread unchanged
+    snap1 = lob.apply(
+        LOBEvent(1, 10, "A", "TRADE", 100.01, 100, aggressor_side="BUY", is_hidden=True)
+    )
+    assert snap1.bid_prices == snap0.bid_prices
+    assert snap1.bid_sizes == snap0.bid_sizes
+    assert snap1.ask_prices == snap0.ask_prices
+    assert snap1.ask_sizes == snap0.ask_sizes
+
+    with pytest.raises(LOBInvariantError, match="Incoherent TRADE side"):
+        lob.apply(
+            LOBEvent(2, 20, "B", "TRADE", 100.01, 10, aggressor_side="BUY", is_hidden=True)
+        )

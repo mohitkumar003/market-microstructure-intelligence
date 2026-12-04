@@ -17,7 +17,7 @@ class LOBInvariantError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class LOBEvent:
-    """Single Level-2 order-book event (quote add/cancel or aggressive trade)."""
+    """Single Level-2 order-book event (quote add/cancel or visible/hidden trade)."""
 
     event_id: int
     ts_ns: int
@@ -26,6 +26,7 @@ class LOBEvent:
     price: float
     qty: int
     aggressor_side: AggressorSide | None = None
+    is_hidden: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +127,11 @@ class LimitOrderBook:
                 f"Incoherent TRADE side={event.side!r} for aggressor_side={event.aggressor_side!r} "
                 f"(expected passive side {expected_side!r})."
             )
+
+        if event.is_hidden:
+            # Hidden/non-displayed executions (e.g., LOBSTER Type 5) match undisclosed liquidity
+            # (often inside BBO) without depleting visible L2 depth.
+            return
 
         book_side = self._asks if event.side == "A" else self._bids
         best_px = self._best_ask() if event.side == "A" else self._best_bid()

@@ -7,6 +7,7 @@ import pytest
 
 from microstructure.evaluation.predictive import (
     compute_mincer_zarnowitz_hac_tstat,
+    evaluate_execution_feasibility,
     evaluate_predictor_oos,
     evaluate_walk_forward_oos,
 )
@@ -81,3 +82,40 @@ def test_embargo_and_validation_errors() -> None:
             horizon_buckets=1,
             embargo_buckets=-1,
         )
+
+
+def test_execution_feasibility_reports_ticks_spread_and_delay_sensitivity() -> None:
+    shock = simulate_lob_stream(n_buckets=400, bucket_size=15, shock_strength=0.65, seed=42)
+    b = aggregate_ofi_buckets(shock.snapshots, bucket_size=15, max_levels=5)
+
+    res_d0 = evaluate_execution_feasibility(
+        model_name="ofi_norm_k3",
+        features=b.ofi_normalized_levels[:, :3],
+        mid_prices=b.mid_end,
+        spreads=b.spread_end,
+        horizon_buckets=1,
+        delay_buckets=0,
+        tick_size=0.01,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+    )
+    res_d1 = evaluate_execution_feasibility(
+        model_name="ofi_norm_k3",
+        features=b.ofi_normalized_levels[:, :3],
+        mid_prices=b.mid_end,
+        spreads=b.spread_end,
+        horizon_buckets=1,
+        delay_buckets=1,
+        tick_size=0.01,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+    )
+    assert len(res_d0) == 5
+    assert res_d0[0].is_fill_simulator is False
+    assert res_d0[-1].n_signals <= res_d0[0].n_signals
+    # Top-5% conditional forecasts carry larger magnitude than unconditional mean
+    assert res_d0[-1].mean_forecast_abs_ticks > res_d0[0].mean_forecast_abs_ticks
+    assert res_d0[0].net_vs_half_spread_ticks == pytest.approx(
+        res_d0[0].mean_realized_signed_ticks - res_d0[0].mean_half_spread_ticks
+    )
+    assert len(res_d1) == 5

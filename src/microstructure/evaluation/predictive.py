@@ -58,6 +58,27 @@ class WalkForwardEvalResult:
     folds: tuple[WalkForwardFoldSummary, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ExecutionFeasibilitySlice:
+    """Exploratory mid-price realization vs. prevailing spread (not a fill/queue simulator)."""
+
+    model_name: str
+    horizon_buckets: int
+    delay_buckets: int
+    signal_tier: str
+    min_abs_pred_quantile: float
+    n_signals: int
+    mean_forecast_abs_usd: float
+    mean_forecast_abs_ticks: float
+    mean_realized_signed_usd: float
+    mean_realized_signed_ticks: float
+    directional_hit_rate: float
+    mean_spread_ticks: float
+    mean_half_spread_ticks: float
+    net_vs_half_spread_ticks: float
+    is_fill_simulator: bool = False
+
+
 def _fit_linear_ols(x_train: FloatArray, y_train: FloatArray) -> FloatArray:
     design = np.column_stack([np.ones(x_train.shape[0], dtype=np.float64), x_train])
     coeffs, _, _, _ = np.linalg.lstsq(design, y_train, rcond=None)
@@ -309,3 +330,112 @@ def evaluate_walk_forward_oos(
         hac_p_value=hac_p,
         folds=tuple(fold_summaries),
     )
+
+
+def evaluate_execution_feasibility(
+    *,
+    model_name: str,
+    features: FloatArray,
+    mid_prices: FloatArray,
+    spreads: FloatArray,
+    horizon_buckets: int,
+    delay_buckets: int = 0,
+    tick_size: float = 0.01,
+    initial_train_buckets: int = 160,
+    test_window_buckets: int = 40,
+    embargo_buckets: int = 2,
+    signal_quantiles: tuple[tuple[str, float], ...] = (
+        ("all_100pct", 0.0),
+        ("top_50pct", 0.50),
+        ("top_20pct", 0.80),
+        ("top_10pct", 0.90),
+        ("top_5pct", 0.95),
+    ),
+) -> tuple[ExecutionFeasibilitySlice, ...]:
+    """Exploratory check translating OOS OFI forecasts into ticks vs. prevailing spread.
+
+    Signal strength thresholds are calibrated strictly on in-sample training predictions
+    prior to each purged/embargoed walk-forward fold (zero OOS threshold leakage).
+    Explicitly NOT a fill or PnL simulator (passive queue priority & adverse selection unmodeled).
+    """
+    feat = np.asarray(features, dtype=np.float64)
+    if feat.ndim == 1:
+        feat = feat[:, np.newaxis]
+    mids = np.asarray(mid_prices, dtype=np.float64)
+    sprs = np.asarray(spreads, dtype=np.float64)
+    if feat.shape[0] != mids.size or sprs.size != mids.size:
+        raise ValueError("features, mid_prices, and spreads must share bucket count.")
+    if horizon_buckets < 1 or delay_buckets < 0 or embargo_buckets < 0 or tick_size <= 0.0:
+        raise ValueError("Invalid horizon, delay, embargo, or tick_size.")
+
+    total_offset = delay_buckets + horizon_buckets
+    max_target_idx = mids.size - total_offset
+    if initial_train_buckets < 30 or initial_train_buckets + test_window_buckets > max_target_idx:
+        raise ValueError("Insufficient observations for execution-feasibility walk-forward.")
+
+    y_all = mids[total_offset:] - mids[delay_buckets : mids.size - horizon_buckets]
+    tier_preds: dict[str, list[FloatArray]] = {name: [] for name, _ in signal_quantiles}
+    tier_reals: dict[str, list[FloatArray]] = {name: [] for name, _ in signal_quantiles}
+    tier_sprs: dict[str, list[FloatArray]] = {name: [] for name, _ in signal_quantiles}
+
+    test_start = initial_train_buckets
+    while test_start + 15 <= max_target_idx:
+        train_end = test_start - total_offset - embargo_buckets
+        test_end = min(max_target_idx, test_start + test_window_buckets)
+        if train_end >= 25:
+            x_tr = feat[:train_end]
+            y_tr = y_all[:train_end]
+            x_te = feat[test_start:test_end]
+            y_te = y_all[test_start:test_end]
+            s_te = sprs[test_start:test_end]
+
+            coeffs = _fit_linear_ols(x_tr, y_tr)
+            y_pr_tr = _predict_linear_ols(x_tr, coeffs)
+            y_pr_te = _predict_linear_ols(x_te, coeffs)
+            abs_tr = np.abs(y_pr_tr)
+            abs_te = np.abs(y_pr_te)
+
+            for name, q in signal_quantiles:
+                thresh = 0.0 if q <= 0.0 else float(np.quantile(abs_tr, q))
+                sel = (abs_te >= thresh) & np.isfinite(s_te) & np.isfinite(y_te)
+                if np.any(sel):
+                    tier_preds[name].append(y_pr_te[sel])
+                    tier_reals[name].append(y_te[sel])
+                    tier_sprs[name].append(s_te[sel])
+        test_start = test_end
+
+    out: list[ExecutionFeasibilitySlice] = []
+    for name, q in signal_quantiles:
+        if not tier_preds[name]:
+            continue
+        p_vec = np.concatenate(tier_preds[name])
+        r_vec = np.concatenate(tier_reals[name])
+        s_vec = np.concatenate(tier_sprs[name])
+        signs = np.sign(p_vec)
+        signed_real = signs * r_vec
+        nz = (np.abs(r_vec) > 1e-12) & (signs != 0.0)
+        hit = float(np.mean(signs[nz] == np.sign(r_vec[nz]))) if np.any(nz) else 0.0
+        mean_abs_pred = float(np.mean(np.abs(p_vec)))
+        mean_signed_real = float(np.mean(signed_real))
+        mean_spr_ticks = float(np.mean(s_vec)) / tick_size
+        mean_half_ticks = 0.5 * mean_spr_ticks
+        real_ticks = mean_signed_real / tick_size
+        out.append(
+            ExecutionFeasibilitySlice(
+                model_name=model_name,
+                horizon_buckets=horizon_buckets,
+                delay_buckets=delay_buckets,
+                signal_tier=name,
+                min_abs_pred_quantile=q,
+                n_signals=int(p_vec.size),
+                mean_forecast_abs_usd=mean_abs_pred,
+                mean_forecast_abs_ticks=mean_abs_pred / tick_size,
+                mean_realized_signed_usd=mean_signed_real,
+                mean_realized_signed_ticks=real_ticks,
+                directional_hit_rate=hit,
+                mean_spread_ticks=mean_spr_ticks,
+                mean_half_spread_ticks=mean_half_ticks,
+                net_vs_half_spread_ticks=real_ticks - mean_half_ticks,
+            )
+        )
+    return tuple(out)

@@ -7,7 +7,14 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from microstructure.orderbook.lob import Action, AggressorSide, BookSnapshot, LOBEvent, Side
+from microstructure.orderbook.lob import (
+    Action,
+    AggressorSide,
+    BookSnapshot,
+    LOBEvent,
+    LOBInvariantError,
+    Side,
+)
 
 LOBSTER_AAPL_5_MSG_URL = (
     "https://huggingface.co/datasets/totalorganfailure/lobster-data/resolve/main/"
@@ -117,24 +124,33 @@ def _map_lobster_message(
 
     if qty <= 0 or px <= 0.0:
         return None
+    if ev_type not in (1, 2, 3, 4, 5):
+        return None
+    if direction not in (-1, 1):
+        raise LOBInvariantError(
+            f"Invalid LOBSTER direction={direction} for event_type={ev_type} "
+            f"(expected -1 or +1)."
+        )
+
     if ev_type == 1:
         action: Action = "ADD"
         side: Side = "B" if direction == 1 else "A"
         aggr: AggressorSide | None = None
+        is_hidden = False
     elif ev_type in (2, 3):
         action = "CANCEL"
         side = "B" if direction == 1 else "A"
         aggr = None
-    elif ev_type in (4, 5):
+        is_hidden = False
+    else:
         action = "TRADE"
+        is_hidden = ev_type == 5
         if direction == -1:
             side = "A"
             aggr = "BUY"
         else:
             side = "B"
             aggr = "SELL"
-    else:
-        return None
 
     return LOBEvent(
         event_id=event_id,
@@ -144,6 +160,7 @@ def _map_lobster_message(
         price=px,
         qty=qty,
         aggressor_side=aggr,
+        is_hidden=is_hidden,
     )
 
 

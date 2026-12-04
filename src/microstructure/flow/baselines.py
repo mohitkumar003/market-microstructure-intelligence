@@ -52,12 +52,35 @@ def classify_trade_direction(
     return 0
 
 
+def _signed_trade_increment(
+    ev: LOBEvent,
+    *,
+    mid_pre: float | None,
+    prev_px: float | None,
+    prev_sign: int,
+    allow_lee_ready_fallback: bool,
+) -> tuple[float, float, int]:
+    if ev.aggressor_side is not None or allow_lee_ready_fallback:
+        sign = classify_trade_direction(
+            ev.price,
+            aggressor_side=ev.aggressor_side,
+            pre_trade_mid=mid_pre,
+            prev_trade_price=prev_px,
+            prev_trade_sign=prev_sign,
+        )
+    else:
+        sign = 0
+    next_sign = sign if sign != 0 else prev_sign
+    return float(sign * ev.qty), ev.price, next_sign
+
+
 def compute_signed_trade_volume_imbalance(
     events: Sequence[LOBEvent],
     *,
     bucket_size: int,
     pre_trade_snapshots: Sequence[BookSnapshot] | None = None,
     allow_lee_ready_fallback: bool = True,
+    include_hidden: bool = True,
 ) -> FloatArray:
     """Compute bucketed signed aggressive trade volume (+qty BUY, -qty SELL).
 
@@ -84,24 +107,59 @@ def compute_signed_trade_volume_imbalance(
         signed_vol = 0.0
         for idx in range(start, end):
             ev = events[idx]
-            if ev.action != "TRADE":
+            if ev.action != "TRADE" or (ev.is_hidden and not include_hidden):
                 continue
             mid_pre = (
                 pre_trade_snapshots[idx].mid_price if pre_trade_snapshots is not None else None
             )
-            if ev.aggressor_side is not None or allow_lee_ready_fallback:
-                sign = classify_trade_direction(
-                    ev.price,
-                    aggressor_side=ev.aggressor_side,
-                    pre_trade_mid=mid_pre,
-                    prev_trade_price=prev_px,
-                    prev_trade_sign=prev_sign,
-                )
-            else:
-                sign = 0
-            signed_vol += float(sign * ev.qty)
-            prev_px = ev.price
-            if sign != 0:
-                prev_sign = sign
+            delta, prev_px, prev_sign = _signed_trade_increment(
+                ev,
+                mid_pre=mid_pre,
+                prev_px=prev_px,
+                prev_sign=prev_sign,
+                allow_lee_ready_fallback=allow_lee_ready_fallback,
+            )
+            signed_vol += delta
         out[b] = signed_vol
+    return out
+
+
+def compute_signed_trade_volume_time_buckets(
+    events: Sequence[LOBEvent],
+    *,
+    t0_ns: int,
+    n_buckets: int,
+    bucket_seconds: float,
+    pre_trade_snapshots: Sequence[BookSnapshot] | None = None,
+    allow_lee_ready_fallback: bool = True,
+    include_hidden: bool = True,
+) -> FloatArray:
+    """Compute clock-time bucketed signed aggressive trade volume aligned to ``ts_ns``."""
+    if n_buckets < 1 or bucket_seconds <= 0.0:
+        raise ValueError("n_buckets must be >= 1 and bucket_seconds must be > 0.")
+    if pre_trade_snapshots is not None and len(pre_trade_snapshots) < len(events):
+        raise ValueError("pre_trade_snapshots must have at least len(events) entries.")
+
+    step_ns = max(1, int(round(bucket_seconds * 1_000_000_000.0)))
+    out = np.zeros(n_buckets, dtype=np.float64)
+    prev_px: float | None = None
+    prev_sign = 0
+
+    for idx, ev in enumerate(events):
+        if ev.action != "TRADE" or (ev.is_hidden and not include_hidden):
+            continue
+        b_idx = min(n_buckets - 1, int((ev.ts_ns - t0_ns) // step_ns))
+        if b_idx < 0:
+            continue
+        mid_pre = (
+            pre_trade_snapshots[idx].mid_price if pre_trade_snapshots is not None else None
+        )
+        delta, prev_px, prev_sign = _signed_trade_increment(
+            ev,
+            mid_pre=mid_pre,
+            prev_px=prev_px,
+            prev_sign=prev_sign,
+            allow_lee_ready_fallback=allow_lee_ready_fallback,
+        )
+        out[b_idx] += delta
     return out

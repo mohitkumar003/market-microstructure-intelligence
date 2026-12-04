@@ -106,3 +106,26 @@ def test_lee_ready_and_tick_rule_trade_classification() -> None:
         events, bucket_size=2, pre_trade_snapshots=[s0, s0]
     )
     assert tvi[0] == pytest.approx(7.0)
+
+
+def test_clock_time_ofi_and_trade_volume_carry_forward_causally() -> None:
+    from microstructure.flow.baselines import compute_signed_trade_volume_time_buckets
+    from microstructure.flow.ofi import aggregate_ofi_time_buckets
+
+    s0 = _snap(0, ((100.00, 20),), ((100.02, 20),))
+    # Event 1 at t = 0.2s: BUY trade takes 10 lots from ask (OFI = +10)
+    s1 = _snap(1, ((100.00, 20),), ((100.02, 10),))
+    # Gap across second 1 (t in [1s, 2s)) -> must carry forward s1 mid without peeking at s2!
+    # Event 2 at t = 2.5s: bid jumps to 100.01 with size 15 (OFI = +15)
+    s2 = _snap(2, ((100.01, 15),), ((100.02, 10),))
+    events = [
+        LOBEvent(1, 200_000_000, "A", "TRADE", 100.02, 10, aggressor_side="BUY"),
+        LOBEvent(2, 2_500_000_000, "B", "ADD", 100.01, 15),
+    ]
+    tb = aggregate_ofi_time_buckets(events, [s0, s1, s2], bucket_seconds=1.0, max_levels=1)
+    assert tb.ofi_l1.tolist() == pytest.approx([10.0, 0.0, 15.0])
+    assert tb.mid_end.tolist() == pytest.approx([100.01, 100.01, 100.015])
+    tvi_t = compute_signed_trade_volume_time_buckets(
+        events, t0_ns=tb.t0_ns, n_buckets=tb.ofi_l1.size, bucket_seconds=1.0
+    )
+    assert tvi_t.tolist() == pytest.approx([10.0, 0.0, 0.0])

@@ -49,6 +49,7 @@ def render_ofi_experiment_svg(
     title: str,
     subtitle: str,
     output_path: Path,
+    footer_note: str = "Held-Out Test Evaluation (Synthetic LOB Simulation - Not Exchange Data)",
 ) -> Path:
     """Render two-panel SVG: held-out mid vs. cumulative L1 OFI + OOS R^2 comparison."""
     width = 920.0
@@ -165,7 +166,7 @@ def render_ofi_experiment_svg(
         *bar_elems,
         (
             f'  <text x="{left}" y="548" class="tick">'
-            "Held-Out Test Evaluation (Synthetic LOB Simulation - Not Exchange Data)</text>"
+            f"{escape(footer_note)}</text>"
         ),
         "</svg>",
     ]
