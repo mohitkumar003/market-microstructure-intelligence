@@ -37,17 +37,18 @@ Top-of-book trades alone miss passive limit additions and cancellations that alt
 ### C. Purged Walk-Forward, Newey–West HAC & Feasibility (`src/microstructure/evaluation/predictive.py`)
 - **Purging & Embargo:** Every training target resolves strictly prior to `test_start` (`train_end = test_start - horizon - delay - embargo`).
 - **Newey–West (1987) HAC:** Evaluates OOS calibration regression $y_{\text{test}} = c_0 + c_1 \hat{y}_{\text{test}} + \varepsilon_t$ with Bartlett-kernel HAC lags ($\ge h$) and SVD covariance stabilization.
-- **Exploratory Execution Feasibility (`evaluate_execution_feasibility`):** Translates OOS forecasts and **gross realized mid-price movements** into ticks (`$0.01`) vs. prevailing spread/half-spread across causal training-quantile signal tiers and delay offsets (`delay = 0, 1, 2` buckets). Delayed estimates fit delay-specific OLS regressions ($\text{OFI}_t \to \text{mid}_{t+\text{delay}+h} - \text{mid}_{t+\text{delay}}$) and evaluate spread at **signal decision time $t$**. Explicitly **not** a fill or PnL simulator.
+- **Exploratory Execution Feasibility (`evaluate_execution_feasibility`):** Translates OOS forecasts and **gross realized mid-price movements** into ticks (`$0.01`) vs. prevailing spread/half-spread across causal training-quantile signal tiers and delay offsets (`delay = 0, 1, 2` buckets). Delayed estimates fit delay-specific OLS regressions ($\text{OFI}_t \to \text{mid}_{t+\text{delay}+h} - \text{mid}_{t+\text{delay}}$) and evaluate spread at **assumed execution time $t + \text{delay}$**. Explicitly **not** a fill or PnL simulator.
 
 ### D. L2 Rule Candidates, Hidden Execution Tracking & Event Studies (`src/microstructure/detectors/events.py`)
-1. `large_trade_candidate`: Visible `TRADE` (`is_hidden=False`) satisfying **either** `qty >= 2.5x` trailing 50 visible trade median **or** `qty >= 70%` of pre-trade L1 touch size. *(Size-based trade candidate only—does **not** verify multi-level order-book sweeps.)*
-2. `touch_depletion`: Single-event L1 touch size drops $\ge 60\%$ or best touch price retreats.
-3. `absorption_candidate`: Visible touch execution (`is_hidden=False`, executed at prevailing visible L1 price) with `qty >= 65%` of L1 resting depth where the visible touch price holds immediately post-trade.
-4. `passive_replenishment_candidate`: Same-side `ADD` at the traded price within 5 events reloading $\ge 50\%$ of a recent visible touch trade. *(L2 candidate only—**not** iceberg detection without L3 order IDs.)*
-5. `hidden_execution` / `hidden_inside_spread`: Preserves LOBSTER Type 5 hidden fills separately without contaminating visible L1/L2 detectors.
-6. `fit_predict_isolation_forest`: `StandardScaler` + `IsolationForest` fitted strictly on training buckets and scored out-of-sample.
+1. `large_trade_vs_median`: Visible `TRADE` (`is_hidden=False`) with `qty >= 2.5x` trailing 50 visible trade median (trade-size outlier relative to recent prints).
+2. `touch_consuming_trade`: Visible `TRADE` (`is_hidden=False`) with `qty >= 70%` of displayed pre-trade L1 touch depth (separated from `large_trade_vs_median` because routine `100`-share fills frequently clear `100`-share L1 depth in 2012 `AAPL`).
+3. `touch_depletion`: Single-event L1 touch size drops $\ge 60\%$ or best touch price retreats.
+4. `large_partial_touch_consumption`: Visible touch execution (`is_hidden=False`, executed at prevailing visible L1 price) with `qty >= 65%` of L1 resting depth where residual visible size (`post_q > 0`) remains at that touch price. *(Measures near-exhaustion aggressive trades rather than passive liquidity absorption.)*
+5. `passive_replenishment_candidate`: Same-side `ADD` at the traded price within 5 events reloading $\ge 50\%$ of a recent visible touch trade. *(L2 candidate only—**not** iceberg detection without L3 order IDs.)*
+6. `hidden_execution` / `hidden_inside_spread`: Preserves LOBSTER Type 5 hidden fills separately without contaminating visible L1/L2 detectors.
+7. `fit_predict_isolation_forest`: `StandardScaler` + `IsolationForest` fitted strictly on training buckets and scored out-of-sample.
 
-**Exploratory Event-Study Inference:** Every detector event study is labeled **`exploratory`**. Post-event targets (`snapshots[i+1+h] - snapshots[i+1]`) use horizon-gap declustering (`gap >= h`), **strictly `disjoint` background selection** (excluding any baseline window whose $[j, j+h]$ interval overlaps any triggered event's $[i, i+h]$ horizon, while preserving `non_overlapping` and `all_non_event` baselines separately for comparison), **separate** 1-sample $t$-tests + **Bartlett-kernel Newey–West HAC** tests for directional signed moves (`signed_hac_t_stat` accounting for residual serial correlation), Welch $t$ + full-stream NW-HAC tests for volatility (`|Δmid|`), Welch $t$-tests for spread change (`Δspread`), and **joint Benjamini–Hochberg FDR $q$-values across all `3 * m` reported hypotheses** (`max(t_p, hac_p)` for signed and volatility tests plus spread $p$).
+**Exploratory Event-Study Inference:** Every detector event study is labeled **`exploratory`**. Post-event targets (`snapshots[i+1+h] - snapshots[i+1]`) use horizon-gap declustering (`gap >= h`), **strictly `disjoint` background selection** (excluding any baseline window whose $[j, j+h]$ interval overlaps any triggered event's $[i, i+h]$ horizon, while preserving `non_overlapping` and `all_non_event` baselines separately for comparison), **separate** 1-sample $t$-tests + **Bartlett-kernel Newey–West HAC** tests using survival-function tail probabilities (`2 * norm.sf(|t|)`) for directional signed moves, Welch $t$ + full-stream NW-HAC tests for volatility (`|Δmid|`), Welch $t$-tests for spread change (`Δspread`), and **joint Benjamini–Hochberg FDR $q$-values across all `3 * m` reported hypotheses** (`max(t_p, hac_p)` for signed and volatility tests plus spread $p$).
 
 ---
 
@@ -130,11 +131,11 @@ From [public_lobster_summary.json](docs/public_lobster_summary.json):
 
 | Pipeline Stage | Events | Observed Elapsed (s) | Observed Rate (events/sec) |
 | :--- | ---: | ---: | ---: |
-| CSV parsing & object creation (`load_lobster_csv_pair`) | `49,999` | `0.7617` | `65,640.5` |
-| L2 book replay (`LimitOrderBook.apply` synthetic) | `50,000` | `2.9005` | `17,238.5` |
-| Pre-parsed feature computation (OFI + TVI) | `49,999` | `0.3738` | `133,764.7` |
-| Pre-parsed L2/hidden detector pass | `49,999` | `0.1115` | `448,259.5` |
-| **End-to-end (`load + features + detectors + walk-forward`)** | **`49,999`** | **`1.2804`** | **`39,049.3`** |
+| CSV parsing & object creation (`load_lobster_csv_pair`) | `49,999` | `1.1531` | `43,360.5` |
+| L2 book replay (`LimitOrderBook.apply` synthetic) | `50,000` | `3.7689` | `13,266.6` |
+| Pre-parsed feature computation (OFI + TVI) | `49,999` | `0.4263` | `117,289.7` |
+| Pre-parsed L2/hidden detector pass | `49,999` | `0.1309` | `381,869.4` |
+| **End-to-end (`load + features + detectors + walk-forward`)** | **`49,999`** | **`1.7497`** | **`28,575.2`** |
 
 #### 2. Event-Count Walk-Forward (`0..50k`, `bucket_size=25`, `embargo=2`) & Full-Day Intraday Regimes
 
@@ -172,29 +173,34 @@ Event-count buckets sample activity speed (`25` events span milliseconds at open
 *Takeaway:* Predictability is genuine around the **~1-second** horizon and **decays completely by `5s–10s`**, confirming short-lived queue-pressure dynamics rather than persistent multi-second alpha.
 
 #### 4. Exploratory Event Studies (`0..50k`, Strictly Disjoint Background, Full-Family BH-FDR)
-Separating LOBSTER Type 4 visible executions (`3,375`) from Type 5 hidden executions (`1,871`, of which `1,870` sit strictly inside BBO) eliminates `78.1%` contamination from `absorption_candidate` (`283` visible events vs. `1,293` previously mixed) and preserves hidden inside-spread flow separately. All detector studies are **exploratory** (`background_mode="disjoint"` excludes any baseline horizon overlapping triggered event windows; `h = 10` shown below):
+Separating LOBSTER Type 4 visible executions (`3,375`) from Type 5 hidden executions (`1,871`, of which `1,870` sit strictly inside BBO) isolates `283` visible `large_partial_touch_consumption` events and preserves hidden inside-spread flow separately. All detector studies are **exploratory** (`background_mode="disjoint"` excludes any baseline horizon overlapping triggered event windows; joint BH-FDR spans `36` tests across `6` detectors × `2` horizons × `3` endpoints; `h = 10` shown below):
 
 | Detector (`h = 10`, `exploratory`) | $n_{\text{raw}} \to n_{\text{dec}}$ | Signed $\Delta M$ ($t_{\text{1s}}$ / $t_{\text{HAC}}$, FDR $q$) | $|\Delta M|$ vs. Disjoint Bg ($t_{\text{dec}}$, HAC $t$, FDR $q$) | $\Delta\text{Spread}$ ($t$, FDR $q$) |
 | :--- | :---: | :---: | :---: | :---: |
-| `large_trade_candidate` (Type 4) | `2,308 -> 1,275` | **`+$0.0196`** (`16.86` / `15.74`, `q=6.1e-57`) | `$0.0309` vs `$0.0195` (`10.58`, `5.96`, `q=4.0e-9`) | `-$0.0002` (`5.30`, `q=1.9e-7`) |
-| `touch_depletion` | `6,757 -> 2,861` | `-$0.0037` (`-4.24` / `-3.33`, `q=9.9e-4`) | `$0.0303` vs `$0.0094` (`23.44`, `10.64`, `q=3.3e-109`) | `-$0.0165` (`2.37`, `q=0.020`) |
-| `absorption_candidate` (Type 4 touch) | `283 -> 254` | **`+$0.0429`** (`15.67` / `12.37`, `q=1.7e-38`) | `$0.0457` vs `$0.0247` (`8.08`, `8.29`, `q=5.9e-14`) | `+$0.0389` (`7.97`, `q=9.8e-14`) |
-| `passive_replenishment_candidate` | `332 -> 214` | **`-$0.0221`** (`-6.83` / `-6.38`, `q=3.4e-10`) | `$0.0354` vs `$0.0255` (`3.71`, `3.43`, `q=7.2e-4`) | `+$0.0459` (`8.03`, `q=1.2e-13`) |
-| `hidden_inside_spread` (Type 5) | `1,870 -> 959` | `+$0.0178` (`12.38` / `11.45`, `q=3.3e-32`) | `$0.0316` vs `$0.0237` (`6.22`, `7.38`, `q=1.1e-9`) | `+$0.0089` (`4.61`, `q=5.8e-6`) |
+| `large_trade_vs_median` ($\ge 2.5\times$) | `370 -> 261` | **`+$0.0229`** (`7.95` / `6.84`, `q=2.0e-11`) | `$0.0335` vs `$0.0243` (`3.69`, `3.11`, `q=2.3e-3`) | `+$0.0078` (`1.96`, `q=0.055`) |
+| `touch_consuming_trade` ($\ge 70\%\text{ L1}$) | `2,179 -> 1,245` | **`+$0.0194`** (`16.61` / `15.45`, `q=9.0e-53`) | `$0.0309` vs `$0.0194` (`10.61`, `5.79`, `q=1.3e-8`) | `-$0.0012` (`4.83`, `q=2.3e-6`) |
+| `touch_depletion` | `6,757 -> 2,861` | `-$0.0037` (`-4.24` / `-3.33`, `q=1.1e-3`) | `$0.0303` vs `$0.0094` (`23.44`, `10.64`, `q=8.6e-26`) | `-$0.0165` (`2.37`, `q=0.021`) |
+| `large_partial_touch_consumption` | `283 -> 254` | **`+$0.0429`** (`15.67` / `12.37`, `q=2.9e-34`) | `$0.0457` vs `$0.0247` (`8.08`, `8.29`, `q=7.1e-14`) | `+$0.0389` (`7.97`, `q=1.2e-13`) |
+| `passive_replenishment_candidate` | `332 -> 214` | **`-$0.0221`** (`-6.83` / `-6.38`, `q=3.8e-10`) | `$0.0354` vs `$0.0255` (`3.71`, `3.43`, `q=8.0e-4`) | `+$0.0459` (`8.03`, `q=1.4e-13`) |
+| `hidden_inside_spread` (Type 5) | `1,870 -> 959` | `+$0.0178` (`12.38` / `11.45`, `q=1.4e-29`) | `$0.0316` vs `$0.0237` (`6.22`, `7.38`, `q=1.3e-9`) | `+$0.0089` (`4.61`, `q=6.4e-6`) |
 
-- **Behavioral Interpretation:** `passive_replenishment_candidate` and `touch_depletion` exhibit **negative** signed returns (`-$0.0221` and `-$0.0037` at `h=10`) even after signed-return HAC adjustment (`t=-6.38` and `-3.33`) because passive bid/ask reloaders in `AAPL` are frequently run over by order-flow cascades (`passive_replenishment` widens spread `+$0.0459`), whereas visible `absorption_candidate` (`Type 4`) reflects aggressive continuation (`+$0.0429` with `+$0.0389` spread widening).
+- **Large-Trade Threshold Sensitivity (`0..50k`, `h=10`, out of `3,375` visible Type 4 trades):**
+  - `trade_size_vs_median` (`1.5x` $\to$ `4.0x`): `22.9%` (`774`, `+$0.0206`, `t=7.94`), `16.8%` (`566`, `+$0.0218`, `t=8.03`), `11.0%` (`370`, `+$0.0229`, `t=6.84`), `8.3%` (`280`, `+$0.0223`, `t=6.02`), `4.7%` (`159`, `+$0.0243`, `t=6.38`).
+  - `touch_liquidity_fraction` (`0.50` $\to$ `1.00`): `73.2%` (`2,471`, `+$0.0228`, `t=17.10`), `64.6%` (`2,179`, `+$0.0194`, `t=15.45`), `60.2%` (`2,031`, `+$0.0178`, `t=14.37`), `57.7%` (`1,948`, `+$0.0171`, `t=13.64`).
+  - *Takeaway:* Separating trade-size outliers (`11.0%` at `2.5x`) from touch-liquidity consumption (`64.6%` at `0.70x`) prevents routine `100`-share fills on `100`-share L1 depth from being mislabeled as trade-size outliers.
+- **Behavioral Interpretation:** `passive_replenishment_candidate` and `touch_depletion` exhibit **negative** signed returns (`-$0.0221` and `-$0.0037` at `h=10`) even after signed-return HAC adjustment (`t=-6.38` and `-3.33`) because passive bid/ask reloaders in `AAPL` are frequently run over by order-flow cascades (`passive_replenishment` widens spread `+$0.0459`), whereas `large_partial_touch_consumption` (`Type 4`, consuming `65%–99.9%` of L1 without exhausting it) reflects aggressive continuation (`+$0.0429` with `+$0.0389` spread widening).
 - **Baseline Construction Sensitivity (`disjoint` vs. `non_overlapping` vs. `all_non_event`):** Under `non_overlapping` (which declusters baseline windows from each other without blocking triggered event overlap) and `all_non_event`, quiet baselines absorb triggered volatility spikes (`touch_depletion` `h=10` `n_bg`: `739` disjoint `$0.0094` `t=23.44` vs. `4,925` non-overlapping `$0.0254` `t=6.22` vs. `43,232` all non-event `$0.0249` `t=7.96`). Both baselines remain preserved in [public_lobster_summary.json](docs/public_lobster_summary.json).
 - **Isolation Forest OOS:** Trained strictly on first `999` buckets (`contamination=0.05`); flagged `34 / 1,000` held-out test buckets.
 
 #### 5. Exploratory Execution-Feasibility Check (`ofi_norm_k3`, `0..50k`, `tick = $0.01`)
-Not a fill or PnL simulator—compares causal training-quantile signal tiers in ticks against prevailing decision-time `AAPL` spread (`~18.8–20.5` ticks; half-spread `~9.4–10.2` ticks). Delayed estimates (`delay > 0`) fit **delay-specific OLS regressions** (`OFI[t] -> mid[t+delay+h] - mid[t+delay]`) and pair them with **decision-time `t` spreads**:
+Not a fill or PnL simulator—compares causal training-quantile signal tiers in ticks against prevailing `AAPL` spread (`~18.8–20.5` ticks; half-spread `~9.4–10.2` ticks). Delayed estimates (`delay > 0`) fit **delay-specific OLS regressions** (`OFI[t] -> mid[t+delay+h] - mid[t+delay]`) and pair them with **execution-time `t + delay` spreads**:
 
-| Horizon | Delay (buckets) | Signal Tier | $N$ | Forecast $|\hat{y}|$ (ticks) | Gross Realized Signed $\Delta M$ (ticks) | Hit Rate | Prevailing Decision-Time Half-Spread (ticks) |
+| Horizon | Delay (buckets) | Signal Tier | $N$ | Forecast $|\hat{y}|$ (ticks) | Gross Realized Signed $\Delta M$ (ticks) | Hit Rate | Execution-Time Half-Spread (ticks) |
 | :---: | :---: | :--- | ---: | :---: | :---: | :---: | :---: |
 | `h = 1` | `0` | `all_100pct` | `999` | `0.43` | `+0.74` | `57.35%` | `9.40` |
 | `h = 1` | `0` | `top_10pct` | `111` | `1.26` | **`+1.81`** | **`69.70%`** | `9.50` |
-| `h = 1` | `1` | `top_10pct` | `81` | `1.67` | `+0.72` | `63.38%` | `9.25` |
-| `h = 1` | `2` | `top_10pct` | `115` | `1.26` | `+0.57` | `57.58%` | `9.79` |
+| `h = 1` | `1` | `top_10pct` | `81` | `1.67` | `+0.72` | `63.38%` | `9.80` |
+| `h = 1` | `2` | `top_10pct` | `115` | `1.26` | `+0.57` | `57.58%` | `9.83` |
 | `h = 3` | `0` | `all_100pct` | `997` | `1.13` | `+1.43` | `56.98%` | `9.41` |
 | `h = 3` | `0` | `top_5pct` | `60` | `4.18` | **`+3.66`** | **`75.86%`** | `10.16` |
 | `h = 5` | `0` | `top_5pct` | `59` | `5.14` | `+3.49` | `64.91%` | `10.07` |
@@ -205,10 +211,10 @@ Not a fill or PnL simulator—compares causal training-quantile signal tiers in 
 
 ## 6. Verification Scope, Known Limitations & What Is Not Implemented
 
-- **Implemented & Unit-Tested (`22` tests):** Deterministic L2 book state + `is_hidden` handling, LOBSTER Type 4 vs. Type 5 mapping, CKS + depth-normalized + `ts_ns` clock-time OFI, Lee–Ready/tick trade classification, purged/embargoed walk-forward + Newey–West HAC, exploratory execution-feasibility tick breakdowns, strictly disjoint/BH-FDR event studies with signed-return HAC, and train-only `IsolationForest`.
+- **Implemented & Unit-Tested (`26` tests):** Deterministic L2 book state + `is_hidden` handling, LOBSTER Type 4 vs. Type 5 mapping with non-shifting `UNSUPPORTED` tagging for Type 6/7 or invalid rows, CKS + depth-normalized + `ts_ns` clock-time OFI, Lee–Ready/tick trade classification, purged/embargoed walk-forward + Newey–West HAC (`2 * norm.sf`), execution-time (`t + delay`) feasibility tick breakdowns, strictly disjoint/BH-FDR event studies with signed-return HAC, separated `large_trade_vs_median` / `touch_consuming_trade` / `large_partial_touch_consumption` + threshold sensitivity, and train-only `IsolationForest`.
 - **Empirically Validated (Narrow Single-Day Scope):** Short-horizon (`h=1..3` event buckets / `1s` clock buckets) mid-price predictability of depth-normalized OFI across `AAPL` `2012-06-21`, alongside intraday regime dependence (`tv` outperforms in `50k..100k`) and `5s–10s` clock-time decay.
-- **Exploratory Findings Only:** All 5 detector event studies and the execution-feasibility gross-tick comparison.
-- **Parser Scope Note (Type 6 / Type 7 Messages):** `load_lobster_csv_pair` targets LOBSTER types `1–5` and skips unsupported non-order messages (Type `6` auction crosses, Type `7` trading halts) along with their orderbook row. `AAPL` `2012-06-21` contains zero Type `6`/`7` rows (`301,587 / 301,587` are Types `1–5`), but on other LOBSTER days with halts/crosses, skipping rows may affect transition-by-transition alignment unless handled explicitly.
+- **Exploratory Findings Only:** All 6 detector event studies, threshold sensitivity, and the execution-feasibility gross-tick comparison.
+- **Parser Scope Note (Type 6 / Type 7 Messages & L2 vs. 5-Level Data):** `load_lobster_csv_pair` preserves original row indices by tagging unsupported messages (Type `6` auction crosses, Type `7` trading halts) or invalid rows as `action="UNSUPPORTED"` (emitting `0.0` OFI when `events` are passed and skipping detector triggers without shifting subsequent `(pre, post)` snapshot pairs). Note also that `LimitOrderBook` is validated on full-depth synthetic L2 streams, whereas the `AAPL` LOBSTER study reads the exchange's 5-level `orderbook_5.csv` directly because 5-level truncation omits deeper resting quotes. `AAPL` `2012-06-21` contains zero Type `6`/`7` rows (`301,587 / 301,587` are Types `1–5`).
 - **Explicitly NOT Implemented:** Real-time streaming/socket ingestion, stateful live alert lifecycle (open/update/cooldown/reset), L3 `order_id` queue reconstruction or true iceberg/layering attribution, passive fill/queue simulation, multi-instrument strategy spreads, or OHLC/ATR/OI/circuit-limit/TWAP/VAP monitoring.
 
 ## License

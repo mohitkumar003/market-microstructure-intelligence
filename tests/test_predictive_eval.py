@@ -119,3 +119,56 @@ def test_execution_feasibility_reports_ticks_spread_and_delay_sensitivity() -> N
         res_d0[0].mean_realized_signed_ticks - res_d0[0].mean_half_spread_ticks
     )
     assert len(res_d1) == 5
+
+
+def test_hac_tstat_extreme_tail_uses_survival_function_without_underflow() -> None:
+    from scipy import stats
+
+    rng = np.random.default_rng(123)
+    x = rng.normal(0.0, 1.0, size=500)
+    y = 2.0 * x + rng.normal(0.0, 2.5, size=500)
+    t_val, p_val = compute_mincer_zarnowitz_hac_tstat(y, x, nlags=2)
+    assert 10.0 < t_val < 30.0
+    assert p_val > 0.0
+    assert p_val == pytest.approx(float(2.0 * stats.norm.sf(abs(t_val))), rel=1e-12)
+
+
+def test_execution_feasibility_measures_spread_at_execution_delay() -> None:
+    rng = np.random.default_rng(9)
+    n = 260
+    feat = rng.normal(0.0, 1.0, size=n)
+    mids = 100.0 + np.cumsum(0.02 * feat + rng.normal(0.0, 0.01, size=n))
+    # Put 0.02 spread everywhere except odd indices >= 161 have 0.50:
+    spreads_custom = np.full(n, 0.02, dtype=np.float64)
+    spreads_custom[161::2] = 0.50
+    # Wait: filter strictly to even test bars by setting |feat| high on even and 0 on odd in OOS
+    feat_gated = feat.copy()
+    feat_gated[161::2] = 0.0
+    res_d0 = evaluate_execution_feasibility(
+        model_name="ofi_norm_k3",
+        features=feat_gated,
+        mid_prices=mids,
+        spreads=spreads_custom,
+        horizon_buckets=1,
+        delay_buckets=0,
+        tick_size=0.01,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+        embargo_buckets=2,
+    )
+    res_d1 = evaluate_execution_feasibility(
+        model_name="ofi_norm_k3",
+        features=feat_gated,
+        mid_prices=mids,
+        spreads=spreads_custom,
+        horizon_buckets=1,
+        delay_buckets=1,
+        tick_size=0.01,
+        initial_train_buckets=160,
+        test_window_buckets=40,
+        embargo_buckets=2,
+    )
+    top10_d0 = next(s for s in res_d0 if s.signal_tier == "top_10pct")
+    top10_d1 = next(s for s in res_d1 if s.signal_tier == "top_10pct")
+    assert top10_d0.mean_spread_ticks == pytest.approx(2.0)
+    assert top10_d1.mean_spread_ticks == pytest.approx(50.0)

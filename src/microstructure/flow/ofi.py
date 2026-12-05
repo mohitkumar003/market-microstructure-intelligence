@@ -72,16 +72,29 @@ def compute_event_ofi_matrix(
     snapshots: Sequence[BookSnapshot],
     *,
     max_levels: int = 5,
+    events: Sequence[LOBEvent] | None = None,
 ) -> FloatArray:
-    """Compute per-transition OFI matrix of shape (len(snapshots) - 1, max_levels)."""
+    """Compute per-transition OFI matrix of shape (len(snapshots) - 1, max_levels).
+
+    When ``events`` is supplied, transitions tagged ``action="UNSUPPORTED"`` (such as
+    LOBSTER Type 6/7 crosses or halts) contribute ``0.0`` OFI so non-order state shifts
+    are never fabricated as order-flow imbalance while keeping snapshot alignment intact.
+    """
     if len(snapshots) < 2:
         raise ValueError("At least 2 BookSnapshots are required to compute event OFI.")
     if max_levels < 1:
         raise ValueError("max_levels must be >= 1.")
 
     n_transitions = len(snapshots) - 1
+    if events is not None and len(events) != n_transitions:
+        raise ValueError(
+            f"Expected len(events) == {n_transitions} matching transitions, got {len(events)}."
+        )
     out = np.empty((n_transitions, max_levels), dtype=np.float64)
     for idx in range(n_transitions):
+        if events is not None and events[idx].action == "UNSUPPORTED":
+            out[idx, :] = 0.0
+            continue
         prev_s = snapshots[idx]
         curr_s = snapshots[idx + 1]
         for lvl in range(1, max_levels + 1):
@@ -129,6 +142,7 @@ def aggregate_ofi_buckets(
     *,
     bucket_size: int,
     max_levels: int = 5,
+    events: Sequence[LOBEvent] | None = None,
 ) -> BucketedOFISeries:
     """Aggregate exact event-level OFI and causal depth-normalized OFI into event buckets.
 
@@ -138,7 +152,7 @@ def aggregate_ofi_buckets(
     """
     if bucket_size < 1:
         raise ValueError("bucket_size must be >= 1.")
-    event_ofi = compute_event_ofi_matrix(snapshots, max_levels=max_levels)
+    event_ofi = compute_event_ofi_matrix(snapshots, max_levels=max_levels, events=events)
     n_transitions = event_ofi.shape[0]
     n_buckets = n_transitions // bucket_size
     if n_buckets < 1:
@@ -190,7 +204,7 @@ def aggregate_ofi_time_buckets(
     if not events:
         raise ValueError("At least one event is required for clock-time bucketing.")
 
-    event_ofi = compute_event_ofi_matrix(snapshots, max_levels=max_levels)
+    event_ofi = compute_event_ofi_matrix(snapshots, max_levels=max_levels, events=events)
     t0_ns = snapshots[0].ts_ns
     t_end_ns = events[-1].ts_ns
     if t_end_ns < t0_ns:

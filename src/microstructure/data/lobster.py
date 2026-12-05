@@ -106,8 +106,8 @@ def _map_lobster_message(
     *,
     event_id: int,
     ts_ns: int,
-) -> LOBEvent | None:
-    """Convert LOBSTER message row into LOBEvent.
+) -> LOBEvent:
+    """Convert a LOBSTER message row into a LOBEvent without dropping row indices.
 
     LOBSTER direction convention: +1 buy limit order, -1 sell limit order.
     For executions (type 4 visible limit, type 5 hidden limit): direction == -1 means
@@ -115,17 +115,27 @@ def _map_lobster_message(
     side ``A``); direction == +1 means a resting buy limit order was hit
     (seller-initiated ``SELL`` aggressor on passive side ``B``). Note that type 5
     hidden executions preserve visible L2 depth unchanged (OFI == 0) while contributing
-    signed volume to the trade-volume baseline.
+    signed volume to the trade-volume baseline. Unsupported message types (e.g. Type 6
+    auction crosses, Type 7 trading halts) or non-positive qty/price rows are explicitly
+    tagged ``action="UNSUPPORTED"`` so subsequent event-to-snapshot pairs never shift.
     """
     ev_type = int(msg_row[1])
-    qty = int(msg_row[3])
-    px = int(msg_row[4]) / 10_000.0
+    raw_qty = int(msg_row[3])
+    raw_px = int(msg_row[4]) / 10_000.0
     direction = int(msg_row[5])
 
-    if qty <= 0 or px <= 0.0:
-        return None
-    if ev_type not in (1, 2, 3, 4, 5):
-        return None
+    if ev_type not in (1, 2, 3, 4, 5) or raw_qty <= 0 or raw_px <= 0.0:
+        safe_side: Side = "A" if direction == -1 else "B"
+        return LOBEvent(
+            event_id=event_id,
+            ts_ns=ts_ns,
+            side=safe_side,
+            action="UNSUPPORTED",
+            price=max(0.0, raw_px),
+            qty=max(0, raw_qty),
+            aggressor_side=None,
+            is_hidden=False,
+        )
     if direction not in (-1, 1):
         raise LOBInvariantError(
             f"Invalid LOBSTER direction={direction} for event_type={ev_type} "
@@ -157,8 +167,8 @@ def _map_lobster_message(
         ts_ns=ts_ns,
         side=side,
         action=action,
-        price=px,
-        qty=qty,
+        price=raw_px,
+        qty=raw_qty,
         aggressor_side=aggr,
         is_hidden=is_hidden,
     )
@@ -182,7 +192,7 @@ def load_lobster_csv_pair(
         raise ValueError("start_row must be >= 0 and max_rows >= 20.")
 
     raw_snaps: list[BookSnapshot] = []
-    raw_events: list[LOBEvent | None] = []
+    raw_events: list[LOBEvent] = []
     end_row = start_row + max_rows
 
     with (
@@ -199,15 +209,14 @@ def load_lobster_csv_pair(
             ts_ns = int(round(float(m_row[0]) * 1_000_000_000.0))
             snap = _parse_orderbook_row(b_row, event_id=row_idx, ts_ns=ts_ns, n_levels=n_levels)
             ev = _map_lobster_message(m_row, event_id=row_idx, ts_ns=ts_ns)
-            if ev is not None:
-                raw_snaps.append(snap)
-                raw_events.append(ev)
+            raw_snaps.append(snap)
+            raw_events.append(ev)
 
     if len(raw_snaps) < 10:
         raise ValueError("Insufficient valid LOBSTER events parsed.")
 
     # snapshots[0] precedes events[0], snapshots[k+1] is post-state for events[k]
-    aligned_events = tuple(ev for ev in raw_events[1:] if ev is not None)
+    aligned_events = tuple(raw_events[1:])
     aligned_snaps = tuple(raw_snaps)
     return LobsterDataset(
         events=aligned_events,

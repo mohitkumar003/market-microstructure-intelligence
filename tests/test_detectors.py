@@ -7,8 +7,10 @@ import pytest
 
 from microstructure.detectors.events import (
     DetectorThresholds,
+    _one_sample_ci_t_p,
     detect_l2_microstructure_events,
     evaluate_detection_event_study,
+    evaluate_large_trade_threshold_sensitivity,
     fit_predict_isolation_forest,
 )
 from microstructure.orderbook.lob import LimitOrderBook, LOBEvent
@@ -37,14 +39,15 @@ def test_detectors_fire_on_hand_constructed_sweep_depletion_absorption_and_reple
         DetectorThresholds(
             large_trade_touch_fraction=0.70,
             depletion_drop_fraction=0.60,
-            absorption_min_trade_fraction=0.65,
+            partial_touch_min_trade_fraction=0.65,
             replenish_lookback_events=3,
             replenish_min_ratio=0.50,
         ),
     )
 
-    assert flags.large_trade_candidate[0]
-    assert flags.absorption_candidate[0]
+    assert flags.touch_consuming_trade[0]
+    assert not flags.large_trade_vs_median[0]  # < 10 prior trades so trailing median unavailable
+    assert flags.large_partial_touch_consumption[0]
     assert flags.touch_depletion[0]
     assert not flags.hidden_execution[0]
     assert flags.passive_replenishment_candidate[1]
@@ -68,8 +71,9 @@ def test_hidden_inside_spread_trade_does_not_trigger_visible_absorption() -> Non
     flags = detect_l2_microstructure_events(events, snaps)
     assert flags.hidden_execution[0]
     assert flags.hidden_inside_spread[0]
-    assert not flags.absorption_candidate[0]
-    assert not flags.large_trade_candidate[0]
+    assert not flags.large_partial_touch_consumption[0]
+    assert not flags.large_trade_vs_median[0]
+    assert not flags.touch_consuming_trade[0]
     assert not flags.passive_replenishment_candidate[1]
 
 
@@ -172,3 +176,55 @@ def test_disjoint_background_excludes_any_overlap_with_triggered_horizons() -> N
     # In disjoint mode zero background windows overlap [11..16], so baseline |d_mid| == 0
     assert res_disjoint[0].baseline_abs_mid_move == pytest.approx(0.0)
     assert res_nonov[0].baseline_abs_mid_move > 0.0
+
+
+def test_separated_large_trade_flags_and_hac_pvalue_tail_precision() -> None:
+    from scipy import stats
+
+    from microstructure.simulation.synthetic_lob import simulate_lob_stream
+
+    # Touch-consuming routine-sized fill must not fire large_trade_vs_median
+    lob = LimitOrderBook(tick_size=0.01)
+    lob.seed_levels(bids={99.99: 200}, asks={100.01: 100, 100.02: 200})
+    snaps = [lob.snapshot(event_id=0, ts_ns=0, max_levels=3)]
+    events: list[LOBEvent] = []
+    ts = 10
+    for k in range(11):
+        # 10 routine 100-share trades followed by 100-share fill on a 100-share ask
+        ev = LOBEvent(k + 1, ts, "A", "TRADE", 100.01, 100, aggressor_side="BUY")
+        snaps.append(lob.apply(ev, max_levels=3))
+        events.append(ev)
+        ts += 10
+        add_ev = LOBEvent(100 + k, ts, "A", "ADD", 100.01, 100)
+        snaps.append(lob.apply(add_ev, max_levels=3))
+        events.append(add_ev)
+        ts += 10
+    # Final visible trade hits 100 shares on 100-share touch (100% touch, 1.0x median)
+    last_tr = LOBEvent(999, ts, "A", "TRADE", 100.01, 100, aggressor_side="BUY")
+    snaps.append(lob.apply(last_tr, max_levels=3))
+    events.append(last_tr)
+
+    flags = detect_l2_microstructure_events(events, snaps)
+    assert flags.touch_consuming_trade[-1]
+    assert not flags.large_trade_vs_median[-1]
+
+    # Sensitivity grid on synthetic stream shows monotonic trigger counts
+    stream = simulate_lob_stream(n_buckets=80, bucket_size=15, shock_strength=0.65, seed=42)
+    sens = evaluate_large_trade_threshold_sensitivity(stream.events, stream.snapshots, horizon=5)
+    med_rows = [r for r in sens if r.criterion == "trade_size_vs_median"]
+    touch_rows = [r for r in sens if r.criterion == "touch_liquidity_fraction"]
+    assert all(
+        med_rows[i].n_triggers >= med_rows[i + 1].n_triggers for i in range(len(med_rows) - 1)
+    )
+    assert all(
+        touch_rows[i].n_triggers >= touch_rows[i + 1].n_triggers
+        for i in range(len(touch_rows) - 1)
+    )
+
+    # Extreme-tail HAC p-value must remain strictly positive (no 1 - cdf underflow to 0.0)
+    rng = np.random.default_rng(7)
+    sample = 0.65 + rng.normal(0.0, 1.0, size=400)
+    _, _, _, _, _, hac_t, hac_p = _one_sample_ci_t_p(sample, hac_lags=4)
+    assert 10.0 < hac_t < 30.0
+    assert hac_p > 0.0
+    assert hac_p == pytest.approx(float(2.0 * stats.norm.sf(abs(hac_t))), rel=1e-12)

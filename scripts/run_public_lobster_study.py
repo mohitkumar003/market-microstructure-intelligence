@@ -16,6 +16,7 @@ from microstructure.detectors.events import (
     apply_bh_fdr_correction,
     detect_l2_microstructure_events,
     evaluate_detection_event_study,
+    evaluate_large_trade_threshold_sensitivity,
     fit_predict_isolation_forest,
 )
 from microstructure.evaluation.plots import render_ofi_experiment_svg
@@ -92,7 +93,9 @@ def main() -> None:
 
     bucket_size = 25
     t_feat0 = time.perf_counter()
-    buckets = aggregate_ofi_buckets(dataset.snapshots, bucket_size=bucket_size, max_levels=5)
+    buckets = aggregate_ofi_buckets(
+        dataset.snapshots, bucket_size=bucket_size, max_levels=5, events=dataset.events
+    )
     tvi = compute_signed_trade_volume_imbalance(
         dataset.events,
         bucket_size=bucket_size,
@@ -188,9 +191,10 @@ def main() -> None:
 
     # 2. Exploratory Event Studies (visible Type 4 vs preserved Type 5 hidden, symmetric background)
     detector_masks = (
-        ("large_trade_candidate", det_flags.large_trade_candidate),
+        ("large_trade_vs_median", det_flags.large_trade_vs_median),
+        ("touch_consuming_trade", det_flags.touch_consuming_trade),
         ("touch_depletion", det_flags.touch_depletion),
-        ("absorption_candidate", det_flags.absorption_candidate),
+        ("large_partial_touch_consumption", det_flags.large_partial_touch_consumption),
         ("passive_replenishment_candidate", det_flags.passive_replenishment_candidate),
         ("hidden_inside_spread", det_flags.hidden_inside_spread),
     )
@@ -240,7 +244,31 @@ def main() -> None:
             *apply_bh_fdr_correction(raw_studies_prev_bg),
         )
         if s.horizon == 10
-        and s.detector_name in ("large_trade_candidate", "touch_depletion", "absorption_candidate")
+        and s.detector_name
+        in (
+            "large_trade_vs_median",
+            "touch_consuming_trade",
+            "touch_depletion",
+            "large_partial_touch_consumption",
+        )
+    ]
+
+    sensitivity_rows = [
+        {
+            "criterion": r.criterion,
+            "threshold_value": r.threshold_value,
+            "n_visible_trades": r.n_visible_trades,
+            "n_triggers": r.n_triggers,
+            "trigger_rate_of_visible": round(r.trigger_rate_of_visible, 4),
+            "horizon": r.horizon,
+            "n_events_declustered": r.n_events_declustered,
+            "mean_signed_mid_move": round(r.mean_signed_mid_move, 6),
+            "signed_hac_t_stat": round(r.signed_hac_t_stat, 3),
+            "signed_hac_p_value": float(f"{r.signed_hac_p_value:.3e}"),
+        }
+        for r in evaluate_large_trade_threshold_sensitivity(
+            dataset.events, dataset.snapshots, horizon=10
+        )
     ]
 
     # 3. Intraday Event-Time Sensitivity (all 6 non-overlapping 50k partitions across trading day)
@@ -434,8 +462,11 @@ def main() -> None:
             "visible_type4_trades": visible_t4_count,
             "hidden_type5_trades": int(np.sum(det_flags.hidden_execution)),
             "hidden_inside_spread": int(np.sum(det_flags.hidden_inside_spread)),
-            "visible_absorption_candidates": int(np.sum(det_flags.absorption_candidate)),
-            "visible_large_trade_candidates": int(np.sum(det_flags.large_trade_candidate)),
+            "visible_large_partial_touch_consumption": int(
+                np.sum(det_flags.large_partial_touch_consumption)
+            ),
+            "visible_large_trade_vs_median": int(np.sum(det_flags.large_trade_vs_median)),
+            "visible_touch_consuming_trades": int(np.sum(det_flags.touch_consuming_trade)),
         },
         "benchmark_breakdown": benchmark_breakdown,
         "walk_forward_event_buckets": wf_records,
@@ -443,6 +474,7 @@ def main() -> None:
         "intraday_sensitivity_h1": intraday_sensitivity,
         "detector_event_studies_corrected": detector_studies,
         "detector_methodology_comparison": detector_prev_bg_comparison,
+        "large_trade_threshold_sensitivity": sensitivity_rows,
         "execution_feasibility_exploratory": execution_feasibility,
         "isolation_forest_oos": {
             "n_train_buckets": iso_res.train_end_idx,

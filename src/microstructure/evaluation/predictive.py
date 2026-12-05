@@ -125,7 +125,7 @@ def compute_mincer_zarnowitz_hac_tstat(
     cov_hc = xtx_inv @ omega @ xtx_inv
     var_c1 = max(float(cov_hc[1, 1]), 1e-18)
     t_stat = float(coeffs[1]) / math.sqrt(var_c1)
-    p_val = float(2.0 * (1.0 - stats.norm.cdf(abs(t_stat))))
+    p_val = float(2.0 * stats.norm.sf(abs(t_stat)))
     return t_stat, p_val
 
 
@@ -355,7 +355,8 @@ def evaluate_execution_feasibility(
     """Exploratory check translating OOS OFI forecasts into ticks vs. prevailing spread.
 
     Signal strength thresholds are calibrated strictly on in-sample training predictions
-    prior to each purged/embargoed walk-forward fold (zero OOS threshold leakage).
+    prior to each purged/embargoed walk-forward fold (zero OOS threshold leakage), and
+    prevailing spread is measured at the assumed execution bucket ``t + delay_buckets``.
     Explicitly NOT a fill or PnL simulator (passive queue priority & adverse selection unmodeled).
     """
     feat = np.asarray(features, dtype=np.float64)
@@ -387,7 +388,7 @@ def evaluate_execution_feasibility(
             y_tr = y_all[:train_end]
             x_te = feat[test_start:test_end]
             y_te = y_all[test_start:test_end]
-            s_te = sprs[test_start:test_end]
+            s_te = sprs[test_start + delay_buckets : test_end + delay_buckets]
 
             coeffs = _fit_linear_ols(x_tr, y_tr)
             y_pr_tr = _predict_linear_ols(x_tr, coeffs)

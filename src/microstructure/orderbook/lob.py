@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 Side = Literal["B", "A"]
-Action = Literal["ADD", "CANCEL", "TRADE"]
+Action = Literal["ADD", "CANCEL", "TRADE", "UNSUPPORTED"]
 AggressorSide = Literal["BUY", "SELL"]
 
 

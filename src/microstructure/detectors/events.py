@@ -35,7 +35,7 @@ class DetectorThresholds:
     large_trade_median_mult: float = 2.5
     large_trade_touch_fraction: float = 0.70
     depletion_drop_fraction: float = 0.60
-    absorption_min_trade_fraction: float = 0.65
+    partial_touch_min_trade_fraction: float = 0.65
     replenish_lookback_events: int = 5
     replenish_min_ratio: float = 0.50
 
@@ -44,13 +44,30 @@ class DetectorThresholds:
 class EventDetectionFlags:
     """Per-event boolean detection flags aligned to ``events`` (indices 0..N-1)."""
 
-    large_trade_candidate: BoolArray
+    large_trade_vs_median: BoolArray
+    touch_consuming_trade: BoolArray
     touch_depletion: BoolArray
-    absorption_candidate: BoolArray
+    large_partial_touch_consumption: BoolArray
     passive_replenishment_candidate: BoolArray
     hidden_execution: BoolArray
     hidden_inside_spread: BoolArray
     directional_signs: NDArray[np.int64]  # +1 bullish/buy-side, -1 bearish/sell-side, 0 neutral
+
+
+@dataclass(frozen=True, slots=True)
+class LargeTradeSensitivityRow:
+    """Objective threshold-sensitivity summary for separated large-trade definitions."""
+
+    criterion: Literal["trade_size_vs_median", "touch_liquidity_fraction"]
+    threshold_value: float
+    n_visible_trades: int
+    n_triggers: int
+    trigger_rate_of_visible: float
+    horizon: int
+    n_events_declustered: int
+    mean_signed_mid_move: float
+    signed_hac_t_stat: float
+    signed_hac_p_value: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,20 +127,27 @@ def detect_l2_microstructure_events(
 
     ``snapshots`` must have length ``len(events) + 1`` where ``snapshots[i]`` is pre-event
     state before ``events[i]`` and ``snapshots[i + 1]`` is post-event state.
-    Visible executions (``is_hidden=False``) are evaluated for ``large_trade_candidate``,
-    visible-touch ``absorption_candidate``, and ``passive_replenishment_candidate`` seeding.
+    Visible executions (``is_hidden=False``) are evaluated separately for
+    ``large_trade_vs_median`` (trade size >= ``large_trade_median_mult`` x trailing median),
+    ``touch_consuming_trade`` (trade size >= ``large_trade_touch_fraction`` x displayed L1),
+    ``large_partial_touch_consumption`` (trade consumes >= ``partial_touch_min_trade_fraction``
+    of visible L1 touch while leaving residual size ``post_q > 0`` at the same price; this
+    captures near-exhausting aggressive trades rather than passive liquidity absorption), and
+    ``passive_replenishment_candidate`` seeding.
     Hidden executions (``is_hidden=True``, e.g. LOBSTER Type 5) are excluded from visible
-    touch absorption/large-trade triggers and tracked separately via ``hidden_execution``
-    and ``hidden_inside_spread``.
+    touch detectors and tracked separately via ``hidden_execution`` and
+    ``hidden_inside_spread``. Events tagged ``action="UNSUPPORTED"`` (e.g. Type 6/7)
+    are skipped so they never trigger L2 detectors while preserving snapshot alignment.
     """
     cfg = thresholds if thresholds is not None else DetectorThresholds()
     n = len(events)
     if len(snapshots) != n + 1:
         raise ValueError(f"Expected len(snapshots) == {n + 1}, got {len(snapshots)}.")
 
-    large_flags = np.zeros(n, dtype=bool)
+    size_outlier_flags = np.zeros(n, dtype=bool)
+    touch_consume_flags = np.zeros(n, dtype=bool)
     depletion_flags = np.zeros(n, dtype=bool)
-    absorption_flags = np.zeros(n, dtype=bool)
+    partial_touch_flags = np.zeros(n, dtype=bool)
     replenish_flags = np.zeros(n, dtype=bool)
     hidden_flags = np.zeros(n, dtype=bool)
     hidden_inside_flags = np.zeros(n, dtype=bool)
@@ -134,6 +158,8 @@ def detect_l2_microstructure_events(
     recent_trade_hits: deque[tuple[int, Side, float, int]] = deque(maxlen=25)
 
     for idx, ev in enumerate(events):
+        if ev.action == "UNSUPPORTED":
+            continue
         pre = snapshots[idx]
         post = snapshots[idx + 1]
 
@@ -167,14 +193,12 @@ def detect_l2_microstructure_events(
                 float(np.median(trailing_trades)) if len(trailing_trades) >= 10 else math.inf
             )
 
-            hits_size_mult = ev.qty >= cfg.large_trade_median_mult * med_trade
-            consumes_touch = (
-                passive_touch_q > 0 and ev.qty >= cfg.large_trade_touch_fraction * passive_touch_q
-            )
-            if hits_size_mult or consumes_touch:
-                large_flags[idx] = True
+            if ev.qty >= cfg.large_trade_median_mult * med_trade:
+                size_outlier_flags[idx] = True
+            if passive_touch_q > 0 and ev.qty >= cfg.large_trade_touch_fraction * passive_touch_q:
+                touch_consume_flags[idx] = True
 
-            # Visible-touch absorption: heavy trade at prevailing visible touch holds touch price
+            # Large partial touch consumption: trade eats >= threshold while residual > 0 holds
             at_visible_touch = (
                 passive_touch_px > 0.0 and abs(ev.price - passive_touch_px) <= 1e-8
             )
@@ -185,10 +209,10 @@ def detect_l2_microstructure_events(
             if (
                 at_visible_touch
                 and passive_touch_q > 0
-                and ev.qty >= cfg.absorption_min_trade_fraction * passive_touch_q
+                and ev.qty >= cfg.partial_touch_min_trade_fraction * passive_touch_q
                 and touch_price_held
             ):
-                absorption_flags[idx] = True
+                partial_touch_flags[idx] = True
 
             trailing_trades.append(ev.qty)
             recent_trade_hits.append((idx, ev.side, ev.price, ev.qty))
@@ -238,14 +262,86 @@ def detect_l2_microstructure_events(
                     break
 
     return EventDetectionFlags(
-        large_trade_candidate=large_flags,
+        large_trade_vs_median=size_outlier_flags,
+        touch_consuming_trade=touch_consume_flags,
         touch_depletion=depletion_flags,
-        absorption_candidate=absorption_flags,
+        large_partial_touch_consumption=partial_touch_flags,
         passive_replenishment_candidate=replenish_flags,
         hidden_execution=hidden_flags,
         hidden_inside_spread=hidden_inside_flags,
         directional_signs=signs,
     )
+
+
+def evaluate_large_trade_threshold_sensitivity(
+    events: Sequence[LOBEvent],
+    snapshots: Sequence[BookSnapshot],
+    *,
+    median_mults: Sequence[float] = (1.5, 2.0, 2.5, 3.0, 4.0),
+    touch_fractions: Sequence[float] = (0.50, 0.70, 0.90, 1.00),
+    horizon: int = 10,
+) -> tuple[LargeTradeSensitivityRow, ...]:
+    """Report trigger rates & post-trade responses across thresholds without cherry-picking."""
+    n_visible = sum(1 for e in events if e.action == "TRADE" and not e.is_hidden)
+    rows: list[LargeTradeSensitivityRow] = []
+
+    for mult in median_mults:
+        det = detect_l2_microstructure_events(
+            events, snapshots, DetectorThresholds(large_trade_median_mult=mult)
+        )
+        study = evaluate_detection_event_study(
+            detector_name="large_trade_vs_median",
+            flags=det.large_trade_vs_median,
+            snapshots=snapshots,
+            horizons=(horizon,),
+            directional_signs=det.directional_signs,
+            background_mode="disjoint",
+        )[0]
+        n_trig = int(np.sum(det.large_trade_vs_median))
+        rows.append(
+            LargeTradeSensitivityRow(
+                criterion="trade_size_vs_median",
+                threshold_value=float(mult),
+                n_visible_trades=n_visible,
+                n_triggers=n_trig,
+                trigger_rate_of_visible=float(n_trig) / float(max(n_visible, 1)),
+                horizon=horizon,
+                n_events_declustered=study.n_events_declustered,
+                mean_signed_mid_move=study.mean_signed_mid_move,
+                signed_hac_t_stat=study.signed_hac_t_stat,
+                signed_hac_p_value=study.signed_hac_p_value,
+            )
+        )
+
+    for frac in touch_fractions:
+        det = detect_l2_microstructure_events(
+            events, snapshots, DetectorThresholds(large_trade_touch_fraction=frac)
+        )
+        study = evaluate_detection_event_study(
+            detector_name="touch_consuming_trade",
+            flags=det.touch_consuming_trade,
+            snapshots=snapshots,
+            horizons=(horizon,),
+            directional_signs=det.directional_signs,
+            background_mode="disjoint",
+        )[0]
+        n_trig = int(np.sum(det.touch_consuming_trade))
+        rows.append(
+            LargeTradeSensitivityRow(
+                criterion="touch_liquidity_fraction",
+                threshold_value=float(frac),
+                n_visible_trades=n_visible,
+                n_triggers=n_trig,
+                trigger_rate_of_visible=float(n_trig) / float(max(n_visible, 1)),
+                horizon=horizon,
+                n_events_declustered=study.n_events_declustered,
+                mean_signed_mid_move=study.mean_signed_mid_move,
+                signed_hac_t_stat=study.signed_hac_t_stat,
+                signed_hac_p_value=study.signed_hac_p_value,
+            )
+        )
+
+    return tuple(rows)
 
 
 def _decluster_flags(flags: BoolArray, *, min_separation: int) -> BoolArray:
@@ -298,7 +394,7 @@ def _one_sample_ci_t_p(
         lrv = max(lrv, 1e-18)
         hac_se = math.sqrt(lrv / float(n_obs))
         hac_t = mean_v / hac_se
-        hac_p = float(2.0 * (1.0 - stats.norm.cdf(abs(hac_t))))
+        hac_p = float(2.0 * stats.norm.sf(abs(hac_t)))
         return mean_v, ci_low, ci_high, t_val, p_val, hac_t, hac_p
     return mean_v, mean_v, mean_v, 0.0, 1.0, 0.0, 1.0
 
